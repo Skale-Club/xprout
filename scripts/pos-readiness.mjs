@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import dotenv from 'dotenv'
+import { applyOwnedStack } from './lib/dev-environment.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const env = {}
@@ -10,6 +11,7 @@ for (const file of ['.env', '.env.development', '.env.local', '.env.development.
   if (existsSync(path)) Object.assign(env, dotenv.parse(readFileSync(path)))
 }
 Object.assign(env, process.env)
+if (env.NODE_ENV !== 'production') applyOwnedStack(env, env.PORT ?? '3000')
 const checks = {
   development_environment: env.NODE_ENV !== 'production',
   sandbox_opt_in: env.POS_SANDBOX_ENABLED === 'true',

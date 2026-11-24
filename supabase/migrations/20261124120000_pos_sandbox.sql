@@ -1,5 +1,5 @@
 -- POS sandbox foundation. Server-only; no browser access or production dispatch.
-BEGIN;
+-- The canonical migration runner owns the transaction and its ledger write.
 SET LOCAL lock_timeout='2s';
 SET LOCAL statement_timeout='15s';
 
@@ -114,4 +114,3 @@ DO $$ DECLARE r text; BEGIN
   GRANT SELECT,INSERT,UPDATE ON public.pos_tenant_access,public.pos_connections,public.pos_product_mappings,public.pos_order_deliveries,public.pos_oauth_attempts TO service_role;
  END IF;
 END $$;
-COMMIT;

@@ -346,6 +346,19 @@ describe('Square Sandbox adapter', () => {
     expect(settlement.idempotency_key).not.toBe(paymentKey)
   })
 
+  it('waits for a delayed payment readback without creating another tender or settlement', async () => {
+    const fetcher = vi.fn<PosFetch>()
+      .mockResolvedValueOnce(Response.json({ order: payableOrder }))
+      .mockResolvedValueOnce(Response.json({ payment: approvedPayment }))
+      .mockResolvedValueOnce(Response.json({ order: paidOrder }))
+      .mockResolvedValueOnce(Response.json({ payment: approvedPayment }))
+      .mockResolvedValueOnce(Response.json({ payment: completedPayment }))
+    const adapter = new SquareSandboxAdapter(token, locationId, fetcher)
+    await expect(adapter.recordSandboxPayment(providerOrderId, reference, paymentKey, totalMinor, 'USD')).resolves.toMatchObject({ state: 'COMPLETED' })
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2)
+    expect(fetcher.mock.calls.slice(-2).every(([url, init]) => String(url) === `${origin}/v2/payments/${providerPaymentId}` && init?.method === 'GET')).toBe(true)
+  })
+
   it.each([
     { total_money: { amount: totalMinor + 1, currency: 'USD' } },
     { total_money: { amount: totalMinor, currency: 'CAD' } },
@@ -453,6 +466,7 @@ describe('Square Sandbox adapter', () => {
       .mockResolvedValueOnce(Response.json({ payment: approvedPayment }))
       .mockResolvedValueOnce(Response.json({ order: paidOrder }))
       .mockResolvedValueOnce(Response.json({ payment: approvedPayment }))
+      .mockImplementation(async () => Response.json({ payment: approvedPayment }))
     const adapter = new SquareSandboxAdapter(token, locationId, fetcher)
     const record = () => adapter.recordSandboxPayment(providerOrderId, reference, paymentKey, totalMinor, 'USD')
 

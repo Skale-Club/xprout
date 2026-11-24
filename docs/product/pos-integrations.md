@@ -6,9 +6,10 @@ specific provider to a specific restaurant; the restaurant then authorizes its
 own account through an assisted, self-service setup inside Xprout.
 
 **Current delivery is a development foundation and Square Sandbox connector,
-not a production-compatible POS offering. No provider has passed credentialed
-acceptance yet.** Registration, a permission checkbox, a green unit test and an
-API-created order are different pieces of evidence.
+not a production-compatible POS offering. Square has passed credentialed API
+and native-backend acceptance in Sandbox; full application and operational
+acceptance remain open.** Registration, authorization, an API-created order and
+actual kitchen delivery are different pieces of evidence.
 
 ## Availability and trust boundaries
 
@@ -41,7 +42,7 @@ are embedded in `src/lib/pos/registry.ts` and displayed inside the app.
 
 | Provider | Studied integration contract | Implementation and external requirement |
 | --- | --- | --- |
-| Square | OAuth, locations, catalog variation search, Orders, external Payments, PayOrder and order readback | Sandbox adapter and onboarding implemented, mocked HTTP tests passing. A real developer application and Sandbox seller are missing. |
+| Square | OAuth, locations, catalog variation search, Orders, external Payments, PayOrder and order readback | Developer application/test seller configured. Credentialed Sandbox API and native development backend order/payment/replay/readback checks passed. Full browser OAuth/setup and kitchen/printer acceptance remain open. |
 | Toast | Menus/Orders; standard access is read-only; partner/custom integration is required to post orders. Unique `externalId` supports ambiguous-timeout recovery. | Connector not implemented. Obtain partner/custom ordering approval, assigned scopes and sandbox restaurant first. |
 | Clover | Platform atomic orders, merchant authorization and payment program eligibility | Connector not implemented. Resolve the program's Clover-processing requirement before promising compatibility with Xprout's Stripe checkout. Obtain test merchant and validate printer/KDS behavior separately. |
 | Lightspeed Restaurant | K-Series Order and Pay and OAuth; access restricted to partners/approved merchants | Connector not implemented. Obtain partner/demo access and identify the exact series. An L-Series or retail API is not covered by a K-Series integration. |
@@ -174,15 +175,55 @@ environment, application permissions and reproducible evidence for each item:
 - Required provider approval/certification, webhook authentication, full CI,
   migration rehearsal and explicit production release approval are complete.
 
-**Current result: not passed.** Unit and mocked HTTP tests are engineering
-evidence, not a substitute for these external acceptance steps. No production
-claim is allowed solely because the provider appears in the registry.
+**Current commercial acceptance: not passed.** Credentialed Square Sandbox API
+and backend checks passed for the narrow scope below. They do not establish
+the complete browser authorization journey, operational kitchen delivery or
+production compatibility. No production claim is allowed solely because the
+provider appears in the registry.
+
+## Reproduce credentialed Square Sandbox checks
+
+The local developer application and default test seller were configured on
+2026-11-24. The registered callback is
+`http://localhost:3000/api/admin/pos/square/callback`. Sandbox credentials and the
+dedicated encryption key are stored only in ignored local configuration.
+
+These are explicit synthetic writes to Square Sandbox and, for the second
+command, the existing Aurora development fixture. Neither charges a real card.
+Both commands default to a value-free, non-writing mode without `--apply`.
+
+```sh
+node --import tsx scripts/pos-square-sandbox-check.mjs --apply
+node --import tsx scripts/pos-square-sandbox-flow.mjs --apply
+```
+
+The first seeds a synthetic catalog item, verifies the location/catalog, creates
+and replays the same pickup order, records and replays its synthetic external
+payment, and verifies order readback. The second validates the pinned development
+database and TLS CA, creates/reuses an Aurora native order and transactional
+delivery row, submits it to Square, confirms repeat claims preserve that
+submission, records the synthetic payment and persists provider status in Xprout.
+Stable references/idempotency keys and saved local identifiers make reruns reuse
+the same acceptance records. Both credentialed checks passed, including repeat
+execution of the native backend check. Readback was `OPEN` / `PROPOSED`; the
+synthetic Payment was verified `COMPLETED`. This is API/backend evidence, not a
+kitchen acknowledgement.
+
+Square can briefly return an `APPROVED` Payment immediately after PayOrder.
+The adapter now makes at most four verified reads with bounded backoff before
+reporting an unconfirmed payment; these reads never create another tender.
+Synthetic payment does not alter Xprout's own payment evidence.
+
+The full Xprout browser wizard, actual OAuth grant/refresh/revoke journey and
+physical POS/KDS/printer have not been exercised with this account. Automated
+OAuth tests do not replace that acceptance. A Sandbox dashboard screenshot
+confirms the configured environment only, not kitchen receipt.
 
 ## Next work
 
-First provision the Square application/test seller and development configuration,
-rehearse the migration, then execute and record credentialed acceptance. Finish
-Square's supported operational scope and production worker before its release.
+Next exercise Xprout's complete setup/OAuth journey in the browser, then validate
+Square's supported operational scope, kitchen routing and production worker
+before its release.
 While access is being obtained, request the other providers' product-specific
 documentation, sandbox and partnership approvals. Implement and accept each
 connector against those actual contracts; do not invent endpoints or generic
@@ -190,10 +231,17 @@ merchant URL/token workarounds.
 
 ## Measured local checks
 
-2026-11-24, Surface critical mode: the initial six-file POS suite passed 108 tests
-in 6.65 seconds; existing owned order/payment regressions passed 31 tests in
-3.99 seconds. Additional route, empty-ingredient and shared-source regression
-checks were added afterward. Core POS TypeScript check and scoped ESLint passed
+2026-11-24: the development migration was applied through the canonical runner
+and recorded in the existing Supabase ledger. Its next plan reports already
+applied. Reapplying the SQL inside a rollback-only probe also passed: five tables,
+RLS enabled, browser privileges denied and foreign-tenant product/order links
+rejected. Probe records were rolled back. TLS used the repository's pinned,
+fingerprint-verified Supabase CA with hostname/certificate verification enabled.
+The owned production migration has not been applied.
+
+Surface critical mode: the final 13-file targeted suite passed 191 tests in
+26.72 seconds with one worker, covering POS adapters/security/OAuth/data and
+existing owned order/payment/source/webhook seams. Core POS TypeScript and scoped ESLint passed
 (zero errors; three pre-existing warnings in the surrounding components). No local server,
 full application build, Docker or production changes were performed. See the
 Journal entry for final check counts and external acceptance status.

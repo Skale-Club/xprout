@@ -399,12 +399,18 @@ export class SquareSandboxAdapter {
       })
       const paidOrder = this.readOrder(settled.order, externalId, reference)
       if (!matchesAmount(paidOrder.total_money, parsed.data) || paidOrder.state === 'CANCELED') throw invalidResponse()
-      const response = await this.request(`/v2/payments/${payment.id}`)
-      payment = this.readPayment(response.payment, parsed.data, payment.id)
+      // PayOrder can return before GetPayment reflects its terminal state.
+      // Read only the same verified payment; never create another tender here.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const response = await this.request(`/v2/payments/${payment.id}`)
+        payment = this.readPayment(response.payment, parsed.data, payment.id)
+        if (payment.status === 'COMPLETED') break
+        if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)))
+      }
     }
 
     if (payment.status !== 'COMPLETED') {
-      throw new PosError(502, 'square_payment_incomplete', 'Square Sandbox has not completed the test payment.')
+      throw new PosError(503, 'square_payment_incomplete', 'Square Sandbox has not completed the test payment; retry the same delivery.')
     }
     return { externalId: payment.id, state: payment.status }
   }

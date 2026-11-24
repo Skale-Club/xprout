@@ -21,7 +21,7 @@ export const POS_GUIDES: readonly PosGuide[] = [
       'Load the Sandbox catalog and match the products to Xprout’s development menu. Place a simple pickup order in Xprout and check its external order ID and returned status here.',
       'Use Record synthetic Sandbox payment to test external-payment recording without charging a card. Then use Refresh status. Kitchen delivery, modifiers, cancellation and failure-recovery acceptance are still required before production.',
     ],
-    limitations: ['Sandbox only. Production connections are not enabled.', 'An unpaid API order is not proof of payment or kitchen delivery.', 'Credentialed Sandbox acceptance and physical kitchen/printer acceptance are pending.'],
+    limitations: ['Sandbox only. Production connections are not enabled.', 'An unpaid API order is not proof of payment or kitchen delivery.', 'Full browser authorization and physical kitchen/printer acceptance are pending.'],
   },
   { id: 'toast', name: 'Toast', product: 'Toast Menus and Orders APIs', implementation: 'access_required',
     requirement: 'Approved partner or custom integration with ordering scopes and a Toast sandbox restaurant.',
