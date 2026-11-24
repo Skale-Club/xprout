@@ -3,7 +3,7 @@ export const POS_PROVIDERS = ['square', 'toast', 'clover', 'lightspeed', 'aloha'
 export type PosProvider = typeof POS_PROVIDERS[number]
 export type PosFetch = typeof fetch
 /** Only implemented adapters may enter the durable dispatch path. */
-export const POS_SANDBOX_ORDER_PROVIDERS: readonly PosProvider[] = ['square', 'toast']
+export const POS_SANDBOX_ORDER_PROVIDERS: readonly PosProvider[] = ['square', 'toast', 'clover']
 export class PosError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message) }
 }
@@ -16,6 +16,7 @@ export interface PosSandboxAdapter {
   listCatalog(cursor?: string): Promise<SandboxCatalogPage>
   createOrder(input: SandboxOrderInput): Promise<SandboxOrderResult>
   getOrder(externalId: string, reference: string): Promise<SandboxOrderResult>
+  reconcileOrder?(externalId: string, input: SandboxOrderInput): Promise<SandboxOrderResult>
   recordSandboxPayment?(externalId: string, reference: string, key: string, amountMinor: number, currency: string): Promise<{ externalId: string; state: string }>
 }
 export type PosActor = { actorId: string; tenantId: string; role: 'store-admin' | 'superadmin' }

@@ -6,10 +6,10 @@ to restaurants. A platform administrator enables a specific provider for a
 specific restaurant. The restaurant then authorizes its own account through
 guided setup in Xprout.
 
-**Square and Toast have development Sandbox adapters.** Square has passed
+**Square, Toast and Clover have development Sandbox adapters.** Square has passed
 credentialed Sandbox API and native-backend checks. Its guided browser
-authorization and operational acceptance remain open. Toast has passed mocked
-contract tests and awaits credentialed acceptance. All seven providers still
+authorization and operational acceptance remain open. Toast and Clover await
+credentialed acceptance after mocked contract checks. All seven providers still
 require production acceptance.
 
 ## Availability and trust boundaries
@@ -45,7 +45,7 @@ are embedded in `src/lib/pos/registry.ts` and displayed inside the app.
 | --- | --- | --- |
 | Square | OAuth, locations, catalog variation search, Orders, external Payments, PayOrder and order readback | Developer application/test seller configured. Credentialed Sandbox API and native development backend order/payment/replay/readback checks passed. Full browser OAuth/setup and kitchen/printer acceptance remain open. |
 | Toast | Menus v3 for ordering partners, explicit Menus v2 for custom access; Orders v2 write requires partner/custom authorization. Unique `externalId` supports ambiguous-timeout recovery. | Sandbox adapter and developer-assisted setup implemented, mocked contract tests passing. Credentialed acceptance, payment integration, customer self-service authorization and commercial certification remain open. |
-| Clover | Platform atomic orders, merchant authorization and external-tender bookkeeping; semi-integration has separate processing requirements | Connector not implemented. Confirm the applicable program/region permits the offered payment flow. Atomic creation has no verified retry/deduplication contract yet. Obtain test merchant and validate printer/KDS behavior separately. |
+| Clover | Platform Sandbox merchant and inventory reads, atomic pickup orders, read-only reconciliation | Adapter and durable single-attempt guard implemented. U.S. Sandbox private Web app and read Merchant/Inventory plus read/write Orders permissions saved. A U.S. test merchant exists; its profile still offers to turn on 2FA, which blocks token creation. App installation and credentialed acceptance are pending. External tender, kitchen routing and merchant OAuth onboarding remain open. |
 | Lightspeed Restaurant | K-Series Order and Pay and OAuth; access restricted to partners/approved merchants | Connector not implemented. Obtain partner/demo access and identify the exact series. An L-Series or retail API is not covered by a K-Series integration. |
 | Aloha / NCR Voyix | Exact Aloha edition/API family must be established through provider onboarding | Connector not implemented. Product-specific ordering documentation, authorization, site prerequisites and test access are missing. Do not treat Aloha Cloud and installed Aloha as identical. |
 | Oracle MICROS Simphony | STS Gen 2; organization/property/revenue-center configuration and cloud versus location authentication | Connector not implemented. Oracle onboarding and a configured test environment are missing. Local transport certificates and cloud authentication are separate paths. |
@@ -115,6 +115,59 @@ certification are outstanding. The public commercial partnership process include
 signed agreements before issued Sandbox access, certification, and alpha/beta
 restaurants before general availability. A customer-specific custom integration
 is a separate authorization through that restaurant's Toast representative.
+
+## Clover development connector
+
+The Global Developer Dashboard has a U.S. Sandbox private Web app named
+`Xprout`. Merchant Read, Inventory Read, and Orders Read and Write permissions
+were saved with the owner's approval. Payments and Ecommerce remain disabled.
+The existing U.S. Test Merchant dashboard is accessible, but its API-token page
+requires 2FA and its profile displays "Turn on Two-Factor Authentication".
+The owner must complete or resolve that account step directly; no token was
+created and no credentialed Clover check has run. App installation remains
+pending. The merchant needs an active order type linked to Clover's
+`TAKE-OUT-TYPE` and a fixed-price revenue inventory fixture without modifiers
+or age restrictions. For the acceptance script, use a fixture whose total for
+two units has no taxes, fees, or discounts. [Clover permissions](https://docs.clover.com/dev/docs/permissions) and [Sandbox install](https://docs.clover.com/dev/docs/gdp-install-your-app-to-a-test-merchant).
+
+Use only a Clover-issued Sandbox test merchant access token and merchant ID.
+Put them in the repository's ignored `.env.local` as
+`CLOVER_SANDBOX_ACCESS_TOKEN` and `CLOVER_SANDBOX_MERCHANT_ID`. Set
+`POS_SANDBOX_ENABLED=true` in that file. Optionally set
+`CLOVER_SANDBOX_FIXTURE_NAME` to the exact fixture name. The adapter uses
+`https://apisandbox.dev.clover.com` and blocks production. The application
+development egress allowlist must permit that exact host when testing through
+Xprout. [Clover REST API environments](https://docs.clover.com/dev/docs/making-rest-api-calls)
+
+```shell
+node --import tsx scripts/pos-clover-sandbox-check.mjs
+node --import tsx scripts/pos-clover-sandbox-check.mjs --apply
+```
+
+The first command reads the merchant and up to five catalog pages. The second
+makes one synthetic pickup order with two units of the selected fixture. It writes
+`CLOVER_SANDBOX_ACCEPTANCE_STATE` to `.env.local` before calling Clover. That
+state contains the attempted flag, merchant, frozen payload and reference. The
+script appends the external order ID to the same record after verified readback.
+Subsequent runs reconcile that ID through GET only, including runs with
+`--apply`. The script reports stage results and generic errors. Keep its
+state and credentials in the ignored file.
+
+If the attempt record has no external ID, search the Sandbox merchant dashboard
+for the order title or note `Xprout <reference>`. Put the matching remote ID in
+`CLOVER_SANDBOX_ACCEPTANCE_ORDER_ID` in `.env.local`, then run the read-only
+check. If the dashboard has no clear match, leave the attempt for review.
+Keep the acceptance state through recovery. If a process crashed, first
+confirm it has stopped before removing its stale ignored lock file
+`.env.clover-sandbox-check.lock`. The lock has no automatic expiry.
+
+Xprout's durable delivery blocks a second create when a Clover job has any
+prior attempt. The admin can reconcile an uncertain job by entering the remote
+order ID. Readback checks the merchant-scoped order, reference, currency, total
+and item quantities against the frozen delivery. Clover's atomic checkout
+quotes the order before the single create call. API acceptance leaves kitchen
+delivery `NOT_VERIFIED`. Payment recording, printer/KDS dispatch and guided
+Clover OAuth onboarding remain open. [Atomic orders](https://docs.clover.com/dev/docs/create-an-atomic-order) and [order readback](https://docs.clover.com/dev/reference/ordergetorder).
 
 ## Configure the Square development environment
 
@@ -270,9 +323,10 @@ confirms the configured environment only, not kitchen receipt.
 2. Obtain U.S. commercial Toast ordering-partner access and a Sandbox
    restaurant. Verify the Menus V3 and Orders flow with the assigned client and
    scopes, then test operator-visible order acceptance.
-3. Obtain a North American Clover Sandbox merchant and test inventory. Verify
-   the merchant OAuth and atomic-order contracts and confirm the supported
-   recovery, external-tender and kitchen-routing flows.
+3. Resolve the test merchant's 2FA/token requirement, install the U.S. Clover
+   Sandbox app to that merchant and verify the single-attempt atomic order
+   and read-only reconciliation with Sandbox credentials. Then validate
+   merchant OAuth, external-tender and kitchen-routing flows separately.
 
 Lightspeed Restaurant K-Series, Aloha/NCR Voyix, Oracle Simphony and PAR POS
 remain in scope for separate implementation and acceptance after their
@@ -293,7 +347,9 @@ Surface critical mode: the original 13-file targeted suite passed 191 tests in
 across 15 targeted files in 63.92 seconds with one worker. Two additional V3/V2
 visibility regressions were then added: the final Toast suite passed all 14 tests
 in 0.88 seconds. The final paid-order safety gate passed 26 data/runtime tests in 3.16 seconds.
-Core POS TypeScript (including Toast) and scoped ESLint passed;
+After Clover and reconciliation were added, 246 tests passed in 16 targeted
+files in 45.55 seconds with one worker, including 17 Clover contract tests.
+Core POS TypeScript (including Clover) and scoped ESLint passed;
 the real Square native-backend acceptance script was rerun after the shared
 repository changes and passed again. Coverage includes adapters, security,
 OAuth, provider routing, data and existing owned order/payment/source/webhook seams.

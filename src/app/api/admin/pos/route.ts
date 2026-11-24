@@ -1,5 +1,5 @@
 import { posActionSchema, posActor, posFailure, posJson, readPosBody } from '@/lib/pos/http'
-import { catalogPos, connectPos, mapProductPos, productOptionsPos, queueOrderPos, readPos, sendOrderPos, statusOrderPos, stopPos, payTestOrderPos } from '@/lib/pos/runtime'
+import { catalogPos, connectPos, mapProductPos, productOptionsPos, queueOrderPos, readPos, reconcileOrderPos, sendOrderPos, statusOrderPos, stopPos, payTestOrderPos } from '@/lib/pos/runtime'
 import { PosError, posProvider } from '@/lib/pos/types'
 import { choosePosOAuthLocation, posOAuthLocations, posSessionActor } from '@/lib/pos/oauth-runtime'
 
@@ -25,6 +25,7 @@ export async function POST(request: Request) {
       case 'queue': return posJson(await queueOrderPos(actor, input.orderId, input.provider))
       case 'send': return posJson(await sendOrderPos(actor, input.jobId))
       case 'status': return posJson(await statusOrderPos(actor, input.jobId))
+      case 'reconcile': return posJson(await reconcileOrderPos(actor, input.jobId, input.externalId))
       case 'sandbox-payment': return posJson(await payTestOrderPos(actor, input.jobId))
       case 'oauth-location': {
         await choosePosOAuthLocation(await posSessionActor(request, true), input.attempt, input.locationId)

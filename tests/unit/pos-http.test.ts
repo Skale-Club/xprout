@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ effective: vi.fn(), context: vi.fn(), superadmin: vi.fn(), read: vi.fn(), connect: vi.fn(), catalog: vi.fn(), products: vi.fn(), queue: vi.fn(), access: vi.fn(), callback: vi.fn() }))
+const mocks = vi.hoisted(() => ({ effective: vi.fn(), context: vi.fn(), superadmin: vi.fn(), read: vi.fn(), connect: vi.fn(), catalog: vi.fn(), products: vi.fn(), queue: vi.fn(), reconcile: vi.fn(), access: vi.fn(), callback: vi.fn() }))
 vi.mock('@/lib/get-effective-tenant', () => ({ getEffectiveTenant: mocks.effective }))
 vi.mock('@/lib/admin/chat-context', () => ({ adminChatContext: mocks.context }))
 vi.mock('@/lib/superadmin-auth', () => ({ assertSuperadmin: mocks.superadmin }))
-vi.mock('@/lib/pos/runtime', () => ({ readPos: mocks.read, connectPos: mocks.connect, catalogPos: mocks.catalog, productOptionsPos: mocks.products, queueOrderPos: mocks.queue, changePosAccess: mocks.access }))
+vi.mock('@/lib/pos/runtime', () => ({ readPos: mocks.read, connectPos: mocks.connect, catalogPos: mocks.catalog, productOptionsPos: mocks.products, queueOrderPos: mocks.queue, reconcileOrderPos: mocks.reconcile, changePosAccess: mocks.access }))
 vi.mock('@/lib/pos/oauth-runtime', () => ({ completePosOAuth: mocks.callback }))
 import { GET, POST } from '@/app/api/admin/pos/route'
 import { PUT } from '@/app/api/superadmin/tenants/[id]/pos/route'
@@ -106,6 +106,16 @@ describe('POS HTTP authority', () => {
     }), { params: Promise.resolve({ id: tenantId }) })
     expect(admin.status).toBe(400)
     expect(mocks.access).not.toHaveBeenCalled()
+  })
+  it('reconciles only a validated job and remote ID using the signed-in tenant', async () => {
+    mocks.reconcile.mockResolvedValue({ jobs: [] })
+    const body = { action: 'reconcile', jobId: tenantId, externalId: 'CLOVERORDER01' }
+    expect((await POST(request(body))).status).toBe(200)
+    expect(mocks.reconcile).toHaveBeenCalledWith(actor, tenantId, 'CLOVERORDER01')
+    mocks.reconcile.mockClear()
+    expect((await POST(request({ ...body, tenantId: 'foreign' }))).status).toBe(400)
+    expect((await POST(request({ ...body, externalId: 'x'.repeat(193) }))).status).toBe(400)
+    expect(mocks.reconcile).not.toHaveBeenCalled()
   })
   it('redirects OAuth to a clean settings URL without leaking the incoming code as a referrer', async () => {
     mocks.callback.mockResolvedValue('https://xprout.test/settings/pos?pos_setup=attempt')

@@ -119,11 +119,18 @@ export async function claimPosJob(query: AdminMenuQuery, actor: PosActor, jobId:
   if (job.state === 'submitted') return { submitted: true as const, externalId: String(job.external_id) }
   if (Number(job.connection_revision) !== connection.revision) throw new PosError(409, 'connection_changed', 'This delivery belongs to an earlier POS connection')
   if ((job.state === 'sending' && new Date(String(job.lease_until)).getTime() > Date.now()) || Number(job.attempts) >= 5) throw new PosError(409, 'delivery_busy', 'This delivery is running or has reached its retry limit')
+  // Clover atomic creation has no documented server idempotency guarantee.
+  // An expired lease or failed COMMIT must never authorize another create.
+  if (provider === 'clover' && Number(job.attempts) > 0) {
+    const error = new PosError(409, 'clover_reconciliation_required', 'Verify the previous Clover order before taking any further action')
+    await query(`UPDATE public.pos_order_deliveries SET state='blocked',error_code=$3,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2`, [actor.tenantId, jobId, error.code])
+    return { blocked: true as const, error }
+  }
   let payload: SandboxOrderInput
   try {
     const current = (await query(`SELECT status FROM public.orders WHERE tenant_id=$1 AND id=$2`, [actor.tenantId, job.order_id])).rows[0]
     if (!current || !['pending','paid','preparing','ready','done'].includes(String(current.status))) throw new PosError(409, 'order_not_releasable', 'The order is waiting for payment or has been cancelled')
-    if (provider === 'toast' && current.status !== 'pending') throw new PosError(409, 'toast_payment_unverified', 'Toast currently accepts only pending test orders; paid or progressed orders need the verified payment integration')
+    if ((provider === 'toast' || provider === 'clover') && current.status !== 'pending') throw new PosError(409, `${provider}_payment_unverified`, 'This connector accepts only pending test orders; paid or progressed orders need the verified payment integration')
     payload = job.payload ? job.payload as SandboxOrderInput : await mappedPayload(query, actor, jobId, String(job.order_id), connection.revision, provider)
   }
   catch (error) {
@@ -135,12 +142,34 @@ export async function claimPosJob(query: AdminMenuQuery, actor: PosActor, jobId:
   await query(`UPDATE public.pos_order_deliveries SET state='sending',attempts=attempts+1,payload=$3::jsonb,lease_token=$4,lease_until=now()+interval '2 minutes',error_code=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2`, [actor.tenantId, jobId, JSON.stringify(payload), leaseToken])
   return { claimed: true as const, connection, leaseToken, payload }
 }
-export async function settlePosJob(query: AdminMenuQuery, tenantId: string, jobId: string, leaseToken: string, result: { externalId: string; state: string; fulfillmentState?: string } | { errorCode: string }) {
+export async function settlePosJob(query: AdminMenuQuery, tenantId: string, jobId: string, leaseToken: string, result: { externalId: string; state: string; fulfillmentState?: string } | { errorCode: string; blocked?: boolean }) {
   id(tenantId); id(jobId); id(leaseToken)
   const rows = (await query(`UPDATE public.pos_order_deliveries SET state=$4,external_id=$5,external_state=$6,error_code=$7,fulfillment_state=$8,
     next_attempt_at=now()+make_interval(secs=>power(2,attempts)::int*10),lease_token=NULL,lease_until=NULL,updated_at=now()
-    WHERE tenant_id=$1 AND id=$2 AND lease_token=$3 AND state='sending' RETURNING id`, [tenantId, jobId, leaseToken, 'errorCode' in result ? 'failed' : 'submitted', 'externalId' in result ? result.externalId : null, 'state' in result ? result.state : null, 'errorCode' in result ? result.errorCode : null, 'fulfillmentState' in result ? result.fulfillmentState ?? null : null])).rows
+    WHERE tenant_id=$1 AND id=$2 AND lease_token=$3 AND state='sending' RETURNING id`, [tenantId, jobId, leaseToken, 'errorCode' in result ? result.blocked ? 'blocked' : 'failed' : 'submitted', 'externalId' in result ? result.externalId : null, 'state' in result ? result.state : null, 'errorCode' in result ? result.errorCode : null, 'fulfillmentState' in result ? result.fulfillmentState ?? null : null])).rows
   if (rows.length !== 1) throw new PosError(409, 'lease_expired', 'POS delivery ownership changed; reload its status')
+}
+/** Read an attempted Clover delivery for reconciliation, never for resubmission. */
+export async function posReconciliationFacts(query: AdminMenuQuery, actor: PosActor, jobId: string, write = false) {
+  id(jobId); const connection = await readPosConnection(query, actor, 'clover', write)
+  const job = (await query(`SELECT order_id,payload,connection_revision,attempts,state,lease_until FROM public.pos_order_deliveries
+    WHERE tenant_id=$1 AND id=$2 AND provider='clover'${write ? ' FOR UPDATE' : ''}`, [actor.tenantId, jobId])).rows[0]
+  if (!job || !['sending','failed','blocked'].includes(String(job.state)) || Number(job.attempts) < 1) throw new PosError(409, 'reconciliation_unavailable', 'Choose an attempted Clover delivery that needs verification')
+  if (connection.revision !== Number(job.connection_revision)) throw new PosError(409, 'connection_changed', 'This delivery belongs to an earlier Clover connection')
+  if (job.state === 'sending' && new Date(String(job.lease_until)).getTime() > Date.now()) throw new PosError(409, 'delivery_busy', 'Wait for the running Clover attempt before verifying it')
+  const payload = job.payload as SandboxOrderInput | null
+  if (!payload || payload.reference !== String(job.order_id) || !Number.isSafeInteger(payload.totalMinor) || payload.totalMinor! < 0
+    || typeof payload.currency !== 'string' || !Array.isArray(payload.items) || !payload.items.length) throw new PosError(409, 'reconciliation_unavailable', 'The original Clover order evidence is unavailable')
+  return { connection, payload }
+}
+export async function completePosReconciliation(query: AdminMenuQuery, actor: PosActor, jobId: string, revision: number, result: { externalId: string; state: string; fulfillmentState?: string; totalMinor?: number; currency?: string }) {
+  const facts = await posReconciliationFacts(query, actor, jobId, true)
+  if (facts.connection.revision !== revision || result.totalMinor !== facts.payload.totalMinor || result.currency !== facts.payload.currency) throw new PosError(409, 'provider_total_mismatch', 'The Clover receipt does not match the original Xprout delivery')
+  const saved = await query(`UPDATE public.pos_order_deliveries SET state='submitted',external_id=$3,external_state=$4,fulfillment_state=$5,
+    error_code=NULL,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND provider='clover'
+    AND connection_revision=$6 AND attempts>0 AND state IN ('sending','failed','blocked') RETURNING id`,
+  [actor.tenantId, jobId, result.externalId, result.state, result.fulfillmentState ?? null, revision])
+  if (saved.rows.length !== 1) throw new PosError(409, 'connection_changed', 'The Clover delivery changed; reload its status')
 }
 export async function refreshPosJob(query: AdminMenuQuery, actor: PosActor, jobId: string, result: { externalId: string; state: string; fulfillmentState?: string }, revision: number, provider: PosProvider = 'square') {
   const connection = await readPosConnection(query, actor, provider, true)

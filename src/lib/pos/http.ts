@@ -28,6 +28,7 @@ export const posActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('queue'), orderId: z.string().uuid(), provider: z.enum(POS_PROVIDERS).default('square') }).strict(),
   z.object({ action: z.literal('send'), jobId: z.string().uuid() }).strict(),
   z.object({ action: z.literal('status'), jobId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal('reconcile'), jobId: z.string().uuid(), externalId: z.string().trim().min(1).max(192) }).strict(),
   z.object({ action: z.literal('sandbox-payment'), jobId: z.string().uuid() }).strict(),
   z.object({ action: z.literal('oauth-location'), attempt: z.string().regex(/^[a-f0-9]{64}$/), locationId: z.string().min(1).max(192) }).strict(),
 ])

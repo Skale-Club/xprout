@@ -29,7 +29,7 @@ export default function TenantPosCard({ tenantId }: { tenantId: string }) {
   }
   return <section className="space-y-4 rounded-xl border border-zinc-700 bg-zinc-900 p-5 text-zinc-100">
     <div><h2 className="text-lg font-semibold">POS integrations</h2><p className="mt-1 text-sm text-zinc-400">Choose the providers this client can set up. All start disabled. Disabling a connected provider disconnects it and stops pending deliveries.</p></div>
-    <p className="rounded-lg bg-amber-950/50 p-3 text-sm text-amber-200">Development stage. Enabling a provider grants setup access; it does not certify compatibility or enable production ordering. Square and Toast have Sandbox connectors; each requires its own acceptance checks.</p>
+    <p className="rounded-lg bg-amber-950/50 p-3 text-sm text-amber-200">Development stage. Enabling a provider grants setup access; it does not certify compatibility or enable production ordering. Implemented Sandbox connectors still require provider-specific acceptance checks.</p>
     <fieldset disabled={busy || !data?.schemaReady || !data.sandboxEnabled} className="grid gap-3 sm:grid-cols-2">
       <legend className="sr-only">Allowed POS providers</legend>
       {POS_GUIDES.map(guide => <label key={guide.id} className="flex items-start gap-3 rounded-lg border border-zinc-700 p-3">

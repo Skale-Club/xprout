@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AdminMenuQuery } from '@/lib/data/admin-menus'
-import { claimPosJob, enqueuePosOrder, pendingPosWork, posJobProvider, posProductOptions, readPosConnection, readPosOverview, refreshPosJob, setPosAccess, settlePosJob, submittedPosJob } from '@/lib/data/pos'
+import { claimPosJob, completePosReconciliation, enqueuePosOrder, pendingPosWork, posJobProvider, posProductOptions, posReconciliationFacts, readPosConnection, readPosOverview, refreshPosJob, setPosAccess, settlePosJob, submittedPosJob } from '@/lib/data/pos'
 import type { PosActor, PosProvider, SandboxOrderInput } from '@/lib/pos/types'
 
 const tenantId = 'f22bff67-bd50-4cee-9cf5-3d209c3abac7'
@@ -111,6 +111,48 @@ describe('POS data authorization and overview', () => {
     expect(overview.connections).toEqual([{ provider: 'square', locationId: 'LOCATION', merchantId: 'MERCHANT', name: 'Test Cafe', revision: 3, currency: 'USD' }])
     expect(overview.jobs[0]).toMatchObject({ id: jobId, orderId, externalId: 'SQUARE-ORDER', fulfillmentState: 'PROPOSED', paymentId: 'SQUARE-PAYMENT' })
     for (const secret of [ciphertext, privateAccessToken, leaseToken, frozenPayload.idempotencyKey]) expect(JSON.stringify(overview)).not.toContain(secret)
+  })
+})
+
+describe('Clover single-attempt delivery and reconciliation', () => {
+  const payload = { ...frozenPayload, totalMinor: 900, currency: 'USD' }
+  const fixture = (fields: Record<string, unknown> = {}) => database({ providers: ['clover'], override: (text, values) => {
+    if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'clover' }]
+    if (/^select\b.*from public\.pos_order_deliveries\b/is.test(text)) {
+      expect(values.slice(0, 2)).toEqual([tenantId, jobId])
+      return [{ ...job, state: 'blocked', payload, ...fields }]
+    }
+    if (/^select status from public\.orders/i.test(text)) return [{ status: 'pending' }]
+    if (/^update public\.pos_order_deliveries/i.test(text)) return [{ id: jobId }]
+    return undefined
+  } })
+  it('allows the first attempt but never reclaims an expired Clover lease into another create', async () => {
+    await expect(claimPosJob(fixture({ attempts: 0, state: 'pending' }), actor, jobId, 'clover')).resolves.toMatchObject({ claimed: true })
+    const expired = fixture({ state: 'sending' })
+    await expect(claimPosJob(expired, actor, jobId, 'clover')).resolves.toMatchObject({ blocked: true, error: { code: 'clover_reconciliation_required' } })
+    expect(expired.mock.calls.some(([text]) => /attempts=attempts\+1/.test(text))).toBe(false)
+  })
+  it('waits for a running attempt and rejects stale connection or missing frozen evidence', async () => {
+    await expect(posReconciliationFacts(fixture({ state: 'sending', lease_until: new Date(Date.now() + 60_000) }), actor, jobId)).rejects.toMatchObject({ code: 'delivery_busy' })
+    await expect(posReconciliationFacts(fixture({ connection_revision: 2 }), actor, jobId)).rejects.toMatchObject({ code: 'connection_changed' })
+    await expect(posReconciliationFacts(fixture({ payload: null }), actor, jobId)).rejects.toMatchObject({ code: 'reconciliation_unavailable' })
+    await expect(posReconciliationFacts(fixture({ attempts: 0 }), actor, jobId)).rejects.toMatchObject({ code: 'reconciliation_unavailable' })
+  })
+  it('requires the frozen amount/currency and current connection when saving a reconciled receipt', async () => {
+    const query = fixture()
+    const result = { externalId: 'CLOVER-ORDER', state: 'OPEN', totalMinor: 900, currency: 'USD' }
+    await expect(completePosReconciliation(query, actor, jobId, 3, { ...result, totalMinor: 901 })).rejects.toMatchObject({ code: 'provider_total_mismatch' })
+    expect(query.mock.calls.some(([text]) => /^update/i.test(text))).toBe(false)
+    await expect(completePosReconciliation(query, actor, jobId, 3, result)).resolves.toBeUndefined()
+    const write = query.mock.calls.find(([text]) => /^update/i.test(text))
+    expect(write?.[0]).toContain("provider='clover'")
+    expect(write?.[1]?.slice(0, 3)).toEqual([tenantId, jobId, 'CLOVER-ORDER'])
+    expect(query.mock.calls.some(([text]) => /pos_order_deliveries.*attempts=0/.test(text))).toBe(false)
+  })
+  it('persists ambiguity as blocked instead of a retryable failed delivery', async () => {
+    const query = vi.fn<AdminMenuQuery>().mockResolvedValue({ rows: [{ id: jobId }] })
+    await settlePosJob(query, tenantId, jobId, leaseToken, { errorCode: 'clover_timeout', blocked: true })
+    expect(query.mock.calls[0][1]?.[3]).toBe('blocked')
   })
 })
 

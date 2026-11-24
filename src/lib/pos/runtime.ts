@@ -1,9 +1,10 @@
 import { ownedAdminTransaction } from '../data/admin-menus-runtime'
 import { adminMenusOwned } from '../data/admin-menus'
 import { ownedAuthSelected } from '../auth/owned-principal'
-import { claimPosJob, disconnectPos, enqueuePosOrder, mapPosProduct, posProductOptions, posJobProvider, readPosConnection, readPosOverview, refreshPosJob, savePosConnection, setPosAccess, settlePosJob, sandboxPaymentFacts, recordPosSandboxPayment, submittedPosJob, pendingPosWork, refreshPosCredentials } from '../data/pos'
+import { claimPosJob, disconnectPos, enqueuePosOrder, mapPosProduct, posProductOptions, posJobProvider, posReconciliationFacts, completePosReconciliation, readPosConnection, readPosOverview, refreshPosJob, savePosConnection, setPosAccess, settlePosJob, sandboxPaymentFacts, recordPosSandboxPayment, submittedPosJob, pendingPosWork, refreshPosCredentials } from '../data/pos'
 import { SquareSandboxAdapter } from './square'
 import { ToastSandboxAdapter } from './toast'
+import { CloverSandboxAdapter } from './clover'
 import { openPosToken, requirePosSandbox, sealPosToken } from './security'
 import { POS_SANDBOX_ORDER_PROVIDERS, PosError, type PosActor, type PosProvider, type PosSandboxAdapter } from './types'
 import { readPosGrant } from './oauth-runtime'
@@ -31,6 +32,7 @@ function createAdapter(provider: PosProvider, credential: string, locationId: st
   requireConnector(provider)
   if (provider === 'toast') return new ToastSandboxAdapter(credential, locationId)
   if (provider === 'square') return new SquareSandboxAdapter(credential, locationId)
+  if (provider === 'clover') return new CloverSandboxAdapter(credential, locationId)
   throw new PosError(409, 'connector_pending', 'This provider does not have an executable adapter')
 }
 async function connectedAdapter(actor: PosActor, provider: PosProvider) {
@@ -104,9 +106,20 @@ export async function sendOrderPos(actor: PosActor, jobId: string) {
     await ownedAdminTransaction(true, query => settlePosJob(query, actor.tenantId, jobId, claim.leaseToken, result))
   } catch (error) {
     const code = error instanceof PosError ? error.code : 'delivery_unavailable'
-    await ownedAdminTransaction(true, query => settlePosJob(query, actor.tenantId, jobId, claim.leaseToken, { errorCode: code })).catch(() => {})
+    await ownedAdminTransaction(true, query => settlePosJob(query, actor.tenantId, jobId, claim.leaseToken, { errorCode: code, ...(provider === 'clover' && { blocked: true }) })).catch(() => {})
     throw error instanceof PosError ? error : new PosError(503, code, 'POS delivery is unavailable; retry with the same delivery')
   }
+  return overview(actor)
+}
+export async function reconcileOrderPos(actor: PosActor, jobId: string, externalId: string) {
+  requireOwned(); requirePosSandbox()
+  const provider = await ownedAdminTransaction(false, query => posJobProvider(query, actor, jobId))
+  if (provider !== 'clover') throw new PosError(409, 'reconciliation_unavailable', 'Use this action for an uncertain Clover delivery')
+  const facts = await ownedAdminTransaction(false, query => posReconciliationFacts(query, actor, jobId))
+  const adapter = createAdapter(provider, await connectionCredential(actor, facts.connection), facts.connection.locationId)
+  if (!adapter.reconcileOrder) throw new PosError(409, 'reconciliation_unavailable', 'This connector cannot verify an uncertain delivery')
+  const result = await adapter.reconcileOrder(externalId, facts.payload)
+  await ownedAdminTransaction(true, query => completePosReconciliation(query, actor, jobId, facts.connection.revision, result))
   return overview(actor)
 }
 export async function payTestOrderPos(actor: PosActor, jobId: string) {

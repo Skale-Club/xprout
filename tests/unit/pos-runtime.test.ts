@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PosActor } from '@/lib/pos/types'
 
 const mocks = vi.hoisted(() => {
-  const adapter = { verifyConnection: vi.fn(), createOrder: vi.fn(), getOrder: vi.fn(), listCatalog: vi.fn() }
-  return { adapter, square: vi.fn(), toast: vi.fn(), jobProvider: vi.fn(), claim: vi.fn(), settle: vi.fn(),
+  const adapter = { verifyConnection: vi.fn(), createOrder: vi.fn(), getOrder: vi.fn(), listCatalog: vi.fn(), reconcileOrder: vi.fn() }
+  return { adapter, square: vi.fn(), toast: vi.fn(), clover: vi.fn(), jobProvider: vi.fn(), claim: vi.fn(), settle: vi.fn(), reconciliation: vi.fn(), completeReconciliation: vi.fn(),
     connection: vi.fn(), overview: vi.fn(), submitted: vi.fn(), refresh: vi.fn(), queue: vi.fn(), products: vi.fn(),
     decrypt: vi.fn(), grant: vi.fn(), payment: vi.fn(), save: vi.fn() }
 })
@@ -14,13 +14,15 @@ vi.mock('@/lib/pos/security', () => ({ requirePosSandbox: () => {}, sealPosToken
 vi.mock('@/lib/pos/oauth-runtime', () => ({ readPosGrant: mocks.grant }))
 vi.mock('@/lib/pos/square', () => ({ SquareSandboxAdapter: class { constructor(...args: unknown[]) { mocks.square(...args); return mocks.adapter } } }))
 vi.mock('@/lib/pos/toast', () => ({ ToastSandboxAdapter: class { constructor(...args: unknown[]) { mocks.toast(...args); return mocks.adapter } } }))
+vi.mock('@/lib/pos/clover', () => ({ CloverSandboxAdapter: class { constructor(...args: unknown[]) { mocks.clover(...args); return mocks.adapter } } }))
 vi.mock('@/lib/data/pos', () => ({
   posJobProvider: mocks.jobProvider, claimPosJob: mocks.claim, settlePosJob: mocks.settle,
   readPosConnection: mocks.connection, readPosOverview: mocks.overview, submittedPosJob: mocks.submitted,
   refreshPosJob: mocks.refresh, enqueuePosOrder: mocks.queue, posProductOptions: mocks.products,
   sandboxPaymentFacts: mocks.payment, savePosConnection: mocks.save,
+  posReconciliationFacts: mocks.reconciliation, completePosReconciliation: mocks.completeReconciliation,
 }))
-import { catalogPos, connectPos, payTestOrderPos, productOptionsPos, queueOrderPos, sendOrderPos, statusOrderPos } from '@/lib/pos/runtime'
+import { catalogPos, connectPos, payTestOrderPos, productOptionsPos, queueOrderPos, reconcileOrderPos, sendOrderPos, statusOrderPos } from '@/lib/pos/runtime'
 
 const actor: PosActor = { actorId: 'actor', tenantId: 'tenant', role: 'store-admin' }
 const connection = { provider: 'toast', merchantId: 'restaurant', locationId: 'restaurant', ciphertext: 'sealed', revision: 4 }
@@ -62,10 +64,10 @@ describe('POS provider dispatch', () => {
     expect(mocks.queue).toHaveBeenCalledWith(expect.anything(), actor, 'order', 'toast')
   })
   it('does not route an unimplemented connector to Square or decrypt its credentials', async () => {
-    mocks.jobProvider.mockResolvedValue('clover')
+    mocks.jobProvider.mockResolvedValue('lightspeed')
     await expect(sendOrderPos(actor, 'job')).rejects.toMatchObject({ code: 'connector_pending' })
     expect(mocks.claim).not.toHaveBeenCalled()
-    await expect(catalogPos(actor, 'clover')).rejects.toMatchObject({ code: 'connector_pending' })
+    await expect(catalogPos(actor, 'lightspeed')).rejects.toMatchObject({ code: 'connector_pending' })
     expect(mocks.decrypt).not.toHaveBeenCalled()
     expect(mocks.square).not.toHaveBeenCalled()
   })
@@ -89,5 +91,32 @@ describe('POS provider dispatch', () => {
     mocks.adapter.createOrder.mockResolvedValue({ externalId: 'toast-order', state: 'OPEN', totalMinor: 901, currency: 'USD' })
     await expect(sendOrderPos(actor, 'job')).rejects.toMatchObject({ code: 'provider_total_mismatch' })
     expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), 'tenant', 'job', 'lease', { errorCode: 'provider_total_mismatch' })
+  })
+  it('blocks an uncertain Clover attempt and never creates a second order to reconcile it', async () => {
+    const cloverConnection = { ...connection, provider: 'clover' }
+    const payload = { reference: 'order', totalMinor: 900, currency: 'USD' }
+    mocks.jobProvider.mockResolvedValue('clover')
+    mocks.claim.mockResolvedValue({ claimed: true, connection: cloverConnection, payload, leaseToken: 'lease' })
+    mocks.adapter.createOrder.mockRejectedValue(new Error('network failed after acceptance'))
+    await expect(sendOrderPos(actor, 'job')).rejects.toMatchObject({ code: 'delivery_unavailable' })
+    expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), 'tenant', 'job', 'lease', { errorCode: 'delivery_unavailable', blocked: true })
+    mocks.reconciliation.mockResolvedValue({ connection: cloverConnection, payload })
+    const result = { externalId: 'clover-order', state: 'OPEN', totalMinor: 900, currency: 'USD' }
+    mocks.adapter.reconcileOrder.mockResolvedValue(result)
+    await reconcileOrderPos(actor, 'job', 'clover-order')
+    expect(mocks.adapter.reconcileOrder).toHaveBeenCalledWith('clover-order', payload)
+    expect(mocks.adapter.createOrder).toHaveBeenCalledTimes(1)
+    expect(mocks.completeReconciliation).toHaveBeenCalledWith(expect.anything(), actor, 'job', 4, result)
+    expect(mocks.decrypt).toHaveBeenLastCalledWith('sealed', 'tenant', 'clover')
+  })
+  it('does not apply Clover reconciliation to a different provider or persist unverified receipts', async () => {
+    await expect(reconcileOrderPos(actor, 'job', 'clover-order')).rejects.toMatchObject({ code: 'reconciliation_unavailable' })
+    expect(mocks.reconciliation).not.toHaveBeenCalled()
+    mocks.jobProvider.mockResolvedValue('clover')
+    mocks.reconciliation.mockResolvedValue({ connection: { ...connection, provider: 'clover' }, payload: {} })
+    mocks.adapter.reconcileOrder.mockRejectedValue(new Error('receipt mismatch'))
+    await expect(reconcileOrderPos(actor, 'job', 'wrong-order')).rejects.toThrow('receipt mismatch')
+    expect(mocks.completeReconciliation).not.toHaveBeenCalled()
+    expect(mocks.adapter.createOrder).not.toHaveBeenCalled()
   })
 })

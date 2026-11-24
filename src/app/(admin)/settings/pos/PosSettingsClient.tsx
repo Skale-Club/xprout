@@ -23,6 +23,7 @@ export default function PosSettingsClient() {
   const [catalog, setCatalog] = useState<SandboxCatalogItem[]>([]), [nextCursor, setNextCursor] = useState<string | null>(null)
   const [pageCursor, setPageCursor] = useState<string | undefined>(), [products, setProducts] = useState<Product[]>([])
   const [productId, setProductId] = useState(''), [variationId, setVariationId] = useState(''), [orderId, setOrderId] = useState('')
+  const [reconciliationIds, setReconciliationIds] = useState<Record<string, string>>({})
   const [oauthAttempt, setOauthAttempt] = useState<string | null>(null), [oauthLocations, setOauthLocations] = useState<OAuthLocation[]>([]), [oauthLocationId, setOauthLocationId] = useState('')
   const load = useCallback(async () => { setOverview(await api<PosOverview>('/api/admin/pos')) }, [])
   useEffect(() => { let active = true; api<PosOverview>('/api/admin/pos').then(data => { if (active) setOverview(data) }).catch(error => { if (active) setMessage({ error: true, text: error.message }) }); return () => { active = false } }, [])
@@ -94,11 +95,12 @@ export default function PosSettingsClient() {
         </form>}
         </>}
         {provider === 'toast' && <p className="text-sm text-zinc-600">Toast must approve ordering access and issue a test restaurant and application credentials first. Follow the guide above; a standard analytics account cannot submit orders. Developer-assisted credentials are required for this test connector.</p>}
+        {provider === 'clover' && <p className="text-sm text-zinc-600">Use the North American Clover Sandbox and a test merchant with Xprout installed. An authorized developer assists with the test credentials. Live restaurant authorization and acceptance are separate steps.</p>}
         <details className="space-y-3 rounded-lg border border-zinc-200 p-3"><summary className="cursor-pointer text-sm font-medium">Advanced developer setup: Sandbox credentials</summary>
         <form className="space-y-3" autoComplete="off" onSubmit={event => { event.preventDefault(); void run(async () => { try { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'connect', provider, accessToken: token, locationId: location })); setCatalog([]); setNextCursor(null) } finally { setToken('') } }, 'Sandbox account verified and connected. Production readiness is still pending.') }}>
           <label className="block text-sm font-medium" htmlFor="pos-token">{provider === 'toast' ? 'Toast Sandbox credential JSON' : 'Sandbox access token'}</label>
           <input id="pos-token" type="password" className={input} autoComplete="off" value={token} onChange={event => setToken(event.target.value)} disabled={!canConnect || busy} required maxLength={4096} />
-          <label className="block text-sm font-medium" htmlFor="pos-location">{provider === 'toast' ? 'Toast test restaurant GUID' : 'Sandbox location ID'}</label>
+          <label className="block text-sm font-medium" htmlFor="pos-location">{provider === 'toast' ? 'Toast test restaurant GUID' : provider === 'clover' ? 'Clover test merchant ID' : 'Sandbox location ID'}</label>
           <input id="pos-location" className={input} value={location} onChange={event => setLocation(event.target.value)} disabled={!canConnect || busy} required maxLength={192} />
           <button className={button} disabled={!canConnect || busy}>{busy ? 'Working…' : connection ? 'Replace Sandbox connection' : 'Verify and connect Sandbox'}</button>
         </form>
@@ -134,7 +136,13 @@ export default function PosSettingsClient() {
             <p>Delivery: {job.state}. Attempts: {job.attempts}/5.{job.externalId && <> {guide.name} order: <span className="break-all">{job.externalId}</span>. Status: {job.externalState}. Pickup: {job.fulfillmentState ?? 'not read back'}.</>}</p>
             {job.paymentId && <p className="break-all">Synthetic Sandbox payment verified: {job.paymentId}. No card was charged.</p>}
             {job.errorCode && <p role="status" className="text-amber-800">Needs attention: {job.errorCode.replaceAll('_', ' ')}.</p>}
-            {job.state !== 'submitted' && <button className={button} disabled={busy || job.attempts >= 5} onClick={() => void run(async () => { try { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'send', jobId: job.id })) } finally { await load() } }, `${guide.name} Sandbox accepted the order. Payment and kitchen acceptance are separate checks.`)}>Send / retry same delivery</button>}
+            {job.state !== 'submitted' && <button className={button} disabled={busy || job.attempts >= 5 || (provider === 'clover' && job.attempts > 0)} onClick={() => void run(async () => { try { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'send', jobId: job.id })) } finally { await load() } }, `${guide.name} Sandbox accepted the order. Payment and kitchen acceptance are separate checks.`)}>{provider === 'clover' ? 'Send test delivery once' : 'Send / retry same delivery'}</button>}
+            {provider === 'clover' && job.state !== 'submitted' && job.attempts > 0 && <form className="space-y-2 rounded-lg bg-amber-50 p-3" onSubmit={event => { event.preventDefault(); void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'reconcile', jobId: job.id, externalId: reconciliationIds[job.id] ?? '' })) }, 'Existing Clover order verified against the original Xprout delivery.') }}>
+              <p>Find the order by its Xprout reference in Clover, then verify its existing order ID here. No new order is sent during verification. A running attempt must finish first.</p>
+              <label className="block font-medium" htmlFor={`clover-reconcile-${job.id}`}>Existing Clover order ID</label>
+              <input id={`clover-reconcile-${job.id}`} className={input} value={reconciliationIds[job.id] ?? ''} onChange={event => setReconciliationIds(previous => ({ ...previous, [job.id]: event.target.value }))} disabled={busy} required maxLength={192} />
+              <button className={button} disabled={busy || !reconciliationIds[job.id]?.trim()}>Verify existing Clover order</button>
+            </form>}
             {job.externalId && <button className={`${button} ml-2`} disabled={busy} onClick={() => void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'status', jobId: job.id })) }, `Order status read back from ${guide.name} Sandbox.`)}>Refresh status</button>}
             {provider === 'square' && job.externalId && !job.paymentId && <button className={`${button} ml-2`} disabled={busy} onClick={() => void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'sandbox-payment', jobId: job.id })) }, 'Synthetic payment recorded and verified in Square Sandbox. No card was charged.')}>Record synthetic Sandbox payment</button>}
           </li>)}</ul>
