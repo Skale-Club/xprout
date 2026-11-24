@@ -45,7 +45,7 @@ are embedded in `src/lib/pos/registry.ts` and displayed inside the app.
 | --- | --- | --- |
 | Square | OAuth, locations, catalog variation search, Orders, external Payments, PayOrder and order readback | Developer application/test seller configured. Credentialed Sandbox API and native development backend order/payment/replay/readback checks passed. Full browser OAuth/setup and kitchen/printer acceptance remain open. |
 | Toast | Menus v3 for ordering partners, explicit Menus v2 for custom access; Orders v2 write requires partner/custom authorization. Unique `externalId` supports ambiguous-timeout recovery. | Sandbox adapter and developer-assisted setup implemented, mocked contract tests passing. Credentialed acceptance, payment integration, customer self-service authorization and commercial certification remain open. |
-| Clover | Platform Sandbox merchant and inventory reads, atomic pickup orders, read-only reconciliation | Adapter and durable single-attempt guard implemented. U.S. Sandbox private Web app and read Merchant/Inventory plus read/write Orders permissions saved. A U.S. test merchant exists; its profile still offers to turn on 2FA, which blocks token creation. App installation and credentialed acceptance are pending. External tender, kitchen routing and merchant OAuth onboarding remain open. |
+| Clover | Platform Sandbox merchant and inventory reads, atomic pickup orders, read-only reconciliation | Adapter and durable single-attempt guard implemented. U.S. private Web app installed on the test merchant with the four approved permissions. 2FA is on and a USD 5.00 synthetic item exists. Token setup is blocked by a repeated login redirect; credentialed acceptance is pending. External tender, kitchen routing and merchant OAuth onboarding remain open. |
 | Lightspeed Restaurant | K-Series Order and Pay and OAuth; access restricted to partners/approved merchants | Connector not implemented. Obtain partner/demo access and identify the exact series. An L-Series or retail API is not covered by a K-Series integration. |
 | Aloha / NCR Voyix | Exact Aloha edition/API family must be established through provider onboarding | Connector not implemented. Product-specific ordering documentation, authorization, site prerequisites and test access are missing. Do not treat Aloha Cloud and installed Aloha as identical. |
 | Oracle MICROS Simphony | STS Gen 2; organization/property/revenue-center configuration and cloud versus location authentication | Connector not implemented. Oracle onboarding and a configured test environment are missing. Local transport certificates and cloud authentication are separate paths. |
@@ -121,14 +121,28 @@ is a separate authorization through that restaurant's Toast representative.
 The Global Developer Dashboard has a U.S. Sandbox private Web app named
 `Xprout`. Merchant Read, Inventory Read, and Orders Read and Write permissions
 were saved with the owner's approval. Payments and Ecommerce remain disabled.
-The existing U.S. Test Merchant dashboard is accessible, but its API-token page
-requires 2FA and its profile displays "Turn on Two-Factor Authentication".
-The owner must complete or resolve that account step directly; no token was
-created and no credentialed Clover check has run. App installation remains
-pending. The merchant needs an active order type linked to Clover's
+The owner completed 2FA; the Sandbox profile now reports it as on. The app was
+installed on the existing U.S. Test Merchant under its FREE plan after the
+owner approved the installation agreement. The listing shows "Open the app"
+(disabled because no launch URL is configured), and the developer list shows
+one install. A synthetic `Xprout Sandbox Test Item` exists at USD 5.00, available,
+revenue, without taxes, modifiers or printing labels. No token has been created
+and no credentialed Clover check has run. The API-token welcome requires
+browser location access, specifically authorized by the owner. The merchant
+needs an active order type linked to Clover's
 `TAKE-OUT-TYPE` and a fixed-price revenue inventory fixture without modifiers
 or age restrictions. For the acceptance script, use a fixture whose total for
 two units has no taxes, fees, or discounts. [Clover permissions](https://docs.clover.com/dev/docs/permissions) and [Sandbox install](https://docs.clover.com/dev/docs/gdp-install-your-app-to-a-test-merchant).
+
+The token welcome's Get Started action remained in Loading. After refreshing,
+opening API tokens repeatedly returned the session to Clover's federated login,
+including when navigating through the authenticated Settings menu. A fresh
+developer login and test-merchant launch restored other dashboard pages but
+did not resolve API-token access. Manual account/browser recovery is pending;
+the cause is unverified. Do not repeat 2FA setup or claim a token exists.
+The order-types screen had no custom types; the name-only Add dialog was
+cancelled without saving because it did not expose the required system link.
+No linked take-out type has been verified. [Test token procedure](https://docs.clover.com/dev/docs/merchant-id-and-api-token-for-development).
 
 Use only a Clover-issued Sandbox test merchant access token and merchant ID.
 Put them in the repository's ignored `.env.local` as
@@ -323,8 +337,8 @@ confirms the configured environment only, not kitchen receipt.
 2. Obtain U.S. commercial Toast ordering-partner access and a Sandbox
    restaurant. Verify the Menus V3 and Orders flow with the assigned client and
    scopes, then test operator-visible order acceptance.
-3. Resolve the test merchant's 2FA/token requirement, install the U.S. Clover
-   Sandbox app to that merchant and verify the single-attempt atomic order
+3. Recover API-token access for the existing test merchant, obtain the approved
+   scoped token and verify the take-out type, single-attempt atomic order
    and read-only reconciliation with Sandbox credentials. Then validate
    merchant OAuth, external-tender and kitchen-routing flows separately.
 
