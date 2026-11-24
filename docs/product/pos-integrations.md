@@ -1,15 +1,16 @@
 # POS integrations
 
-Owner direction, 2026-11-24: study each provider's current documentation and build
-connectors individually before selling them. A platform administrator grants a
-specific provider to a specific restaurant; the restaurant then authorizes its
-own account through an assisted, self-service setup inside Xprout.
+The U.S. launch targets seven North American POS provider families. Each
+connector requires its own implementation and acceptance before it is offered
+to restaurants. A platform administrator enables a specific provider for a
+specific restaurant. The restaurant then authorizes its own account through
+guided setup in Xprout.
 
-**Current delivery is a development foundation and Square Sandbox connector,
-not a production-compatible POS offering. Square has passed credentialed API
-and native-backend acceptance in Sandbox; full application and operational
-acceptance remain open.** Registration, authorization, an API-created order and
-actual kitchen delivery are different pieces of evidence.
+**Square and Toast have development Sandbox adapters.** Square has passed
+credentialed Sandbox API and native-backend checks. Its guided browser
+authorization and operational acceptance remain open. Toast has passed mocked
+contract tests and awaits credentialed acceptance. All seven providers still
+require production acceptance.
 
 ## Availability and trust boundaries
 
@@ -48,8 +49,7 @@ are embedded in `src/lib/pos/registry.ts` and displayed inside the app.
 | Lightspeed Restaurant | K-Series Order and Pay and OAuth; access restricted to partners/approved merchants | Connector not implemented. Obtain partner/demo access and identify the exact series. An L-Series or retail API is not covered by a K-Series integration. |
 | Aloha / NCR Voyix | Exact Aloha edition/API family must be established through provider onboarding | Connector not implemented. Product-specific ordering documentation, authorization, site prerequisites and test access are missing. Do not treat Aloha Cloud and installed Aloha as identical. |
 | Oracle MICROS Simphony | STS Gen 2; organization/property/revenue-center configuration and cloud versus location authentication | Connector not implemented. Oracle onboarding and a configured test environment are missing. Local transport certificates and cloud authentication are separate paths. |
-| PAR | Direct PAR POS REST Order/Settings APIs versus separate PAR Ordering and Punchh products | Connector not implemented. Request the exact PAR POS APIINT access/validation contract from the POS API team. Punchh registration is not POS authorization. |
-| Saipos | Public Orders API supports incoming delivery, takeout, ticket and table orders, with separate accreditation and homologation | Public Orders documentation and developer registration path found. Connector, issued test-store credentials, evidence and homologation remain open. Data API and Logistics API are different products. |
+| PAR POS | Direct PAR POS REST Order/Settings APIs versus separate PAR Ordering and Punchh products | Connector not implemented. Request the exact PAR POS APIINT access/validation contract from the POS API team. Punchh registration is not POS authorization. |
 
 Official references:
 
@@ -72,15 +72,11 @@ Official references:
   [POS APIs](https://developers.partech.com/docs/parpos-cloud-apis/),
   [REST Order Service](https://developers.partech.com/docs/parpos-cloud-apis/rest/orderservice),
   [Ordering changes](https://developers.partech.com/docs/ordering-api/api-changelog).
-- Saipos: [platform](https://saipos.com/),
-  [Orders API/accreditation](https://saipos-docs-order-api.readme.io/reference/introducao),
-  [Orders setup](https://saipos-docs-order-api.readme.io/reference/guia-pratico-de-integra%C3%A7%C3%A3o),
-  [Data API scope](https://saipos-data-api.readme.io/reference/introducao).
 
 The commercial access requests, missing application fields and reviewable request
-draft are in [POS provider access](pos-provider-access.md). They have not been
-submitted. Provider approval and operational acceptance are part of delivery,
-not a completed checkbox in the registry.
+draft are in [POS provider access](pos-provider-access.md). Commercial requests
+await submission and approval. Earlier Saipos research is archived in the
+[deferred research appendix](pos-provider-access.md#deferred-research-saipos-brazil).
 
 ## Toast development connector
 
@@ -267,20 +263,20 @@ confirms the configured environment only, not kitchen receipt.
 
 ## Next work
 
-Keep the entire eight-provider project open. Two Sandbox adapters are now
-implemented (Square and Toast); only Square has credentialed API/backend
-evidence. No production connector is accepted. The next credentialed path is
-the prepared Saipos Developer registration, requiring the owner's real company
-details and direct password entry. Use issued test-store evidence to resolve its
-documented authentication/receipt/status ambiguities before automatic dispatch.
+1. Complete Square's guided setup in the browser, including OAuth grant,
+   location selection, refresh, revocation and reconnect. Verify recovery
+   after an ambiguous submission and process restart, then confirm kitchen
+   routing and durable worker behavior before release.
+2. Obtain U.S. commercial Toast ordering-partner access and a Sandbox
+   restaurant. Verify the Menus V3 and Orders flow with the assigned client and
+   scopes, then test operator-visible order acceptance.
+3. Obtain a North American Clover Sandbox merchant and test inventory. Verify
+   the merchant OAuth and atomic-order contracts and confirm the supported
+   recovery, external-tender and kitchen-routing flows.
 
-Exercise Xprout's complete Square setup/OAuth journey in the browser, then validate
-Square's supported operational scope, kitchen routing and production worker
-before its release.
-While access is being obtained, request the other providers' product-specific
-documentation, sandbox and partnership approvals. Implement and accept each
-connector against those actual contracts; do not invent endpoints or generic
-merchant URL/token workarounds.
+Lightspeed Restaurant K-Series, Aloha/NCR Voyix, Oracle Simphony and PAR POS
+remain in scope for separate implementation and acceptance after their
+product-specific contracts and test access are confirmed.
 
 ## Measured local checks
 

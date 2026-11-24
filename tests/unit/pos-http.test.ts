@@ -95,6 +95,18 @@ describe('POS HTTP authority', () => {
     expect(response.status).toBe(200)
     expect(mocks.access).toHaveBeenCalledWith({ tenantId, actorId, role: 'superadmin' }, ['square'])
   })
+  it('rejects excluded-market providers for customer connections and superadmin grants before mutation', async () => {
+    mocks.superadmin.mockResolvedValue({ mode: 'owned', principal: { userId: actorId } })
+    const customer = await POST(request({ action: 'connect', provider: 'saipos', accessToken: 'fixture-token', locationId: 'fixture-store' }))
+    expect(customer.status).toBe(400)
+    expect(mocks.connect).not.toHaveBeenCalled()
+    const admin = await PUT(new Request(`https://xprout.test/api/superadmin/tenants/${tenantId}/pos`, {
+      method: 'PUT', headers: { Origin: 'https://xprout.test', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ providers: ['square', 'saipos'] }),
+    }), { params: Promise.resolve({ id: tenantId }) })
+    expect(admin.status).toBe(400)
+    expect(mocks.access).not.toHaveBeenCalled()
+  })
   it('redirects OAuth to a clean settings URL without leaking the incoming code as a referrer', async () => {
     mocks.callback.mockResolvedValue('https://xprout.test/settings/pos?pos_setup=attempt')
     const response = await callbackGET(new Request(`${url}/square/callback?code=secret-code&state=state`))

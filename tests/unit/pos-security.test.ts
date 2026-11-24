@@ -35,6 +35,12 @@ describe('POS credentials and activation', () => {
       expect(['sandbox', 'access_required']).toContain(guide.implementation)
     }
   })
+  it('keeps Brazil-only onboarding out of the North American launch catalog and actions', () => {
+    expect(POS_PROVIDERS).not.toContain('saipos')
+    expect(POS_GUIDES.some(guide => String(guide.id) === 'saipos')).toBe(false)
+    expect(posActionSchema.safeParse({ action: 'connect', provider: 'saipos', accessToken: 'fixture-token', locationId: 'fixture-store' }).success).toBe(false)
+    expect(posActionSchema.safeParse({ action: 'queue', provider: 'saipos', orderId: '11111111-1111-4111-8111-111111111111' }).success).toBe(false)
+  })
 })
 describe('bounded POS input', () => {
   it('refuses caller-supplied tenant, role, host, price or production environment', () => {

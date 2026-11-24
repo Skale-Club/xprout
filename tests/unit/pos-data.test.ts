@@ -81,6 +81,11 @@ describe('POS data authorization and overview', () => {
     await expect(readPosConnection(query, actor, 'square')).rejects.toMatchObject({ status: 403, code: 'provider_disabled' })
     expect(query.mock.calls.some(([text]) => /from public\.pos_connections\b/i.test(text))).toBe(false)
   })
+  it('rejects excluded-market grants at the repository boundary before any database write', async () => {
+    const query = database()
+    await expect(setPosAccess(query, { ...actor, role: 'superadmin' }, ['saipos' as PosProvider])).rejects.toMatchObject({ code: 'invalid_providers' })
+    expect(query).not.toHaveBeenCalled()
+  })
 
   it('returns an empty setup state before the POS schema is applied', async () => {
     const query = database({ ready: false })

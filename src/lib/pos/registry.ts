@@ -80,16 +80,5 @@ export const POS_GUIDES: readonly PosGuide[] = [
     steps: ['Identify the PAR POS product and whether direct POS or PAR Ordering access is needed. Punchh loyalty registration does not provide POS API access.', 'Contact the PAR POS API team for the exact access requirements, integration credentials and test location.', 'Confirm REST Order/Settings services versus legacy SOAP, payment/tender configuration and the explicit send-to-kitchen flow. PAR Ordering uses a different cart-to-order API.', 'Implement and verify the approved contract and restaurant configuration before enabling customer authorization.'],
     limitations: ['Connector not implemented; agreements, product scope and sandbox access are pending.', 'PAR Ordering and PAR POS APIs are different products; endpoints and payment support must not be guessed.'],
   },
-  { id: 'saipos', name: 'Saipos', product: 'Saipos ordering integration (not merely Data API)', implementation: 'access_required',
-    requirement: 'Saipos Developer Orders API accreditation, issued Sandbox test store and per-store idPartner. Data API access alone is insufficient.',
-    documents: [
-      { title: 'Saipos platform and integrations', url: 'https://saipos.com/' },
-      { title: 'Orders API and accreditation', url: 'https://saipos-docs-order-api.readme.io/reference/introducao' },
-      { title: 'Orders setup guide', url: 'https://saipos-docs-order-api.readme.io/reference/guia-pratico-de-integra%C3%A7%C3%A3o' },
-      { title: 'Data API scope and access', url: 'https://saipos-data-api.readme.io/reference/introducao' },
-    ],
-    steps: ['Register the integration company in Saipos Developer for the Orders API. Saipos documents automatic credential issuance and a supplied test store after registration.', 'Use the separate Orders API documentation; the paid Data API and Logistics API are different products.', 'Implement the requested order modules against the supplied test store and complete Saipos homologation with its required evidence.', 'After official approval, the restaurant opens Menu > Canais de Vendas e Integrações, configures the Xprout channel, adds its Xprout store code and payment mappings, enables the integration and saves to obtain idPartner.', 'Use the assigned idPartner to authorize the correct store. Complete Xprout superadmin approval and the guided order/status/kitchen acceptance before live activation.'],
-    limitations: ['Connector not implemented; public Orders API documentation is available, but developer credentials/test-store acceptance and homologation are pending.', 'A Data API token is not proof that the account can accept orders.'],
-  },
 ]
 export function guideFor(provider: PosProvider): PosGuide { return POS_GUIDES.find(guide => guide.id === provider)! }

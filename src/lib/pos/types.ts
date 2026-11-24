@@ -1,5 +1,5 @@
-/** POS providers are registered here; registration alone never enables a connector. */
-export const POS_PROVIDERS = ['square', 'toast', 'clover', 'lightspeed', 'aloha', 'simphony', 'par', 'saipos'] as const
+/** North American launch scope; registration alone never enables a connector. */
+export const POS_PROVIDERS = ['square', 'toast', 'clover', 'lightspeed', 'aloha', 'simphony', 'par'] as const
 export type PosProvider = typeof POS_PROVIDERS[number]
 export type PosFetch = typeof fetch
 /** Only implemented adapters may enter the durable dispatch path. */
