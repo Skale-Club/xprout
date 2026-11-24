@@ -32,6 +32,16 @@ Add this signature to text requests.
 
 ## Toast commercial ordering partner
 
+The current API Terms of Use page was opened on 2026-11-24. Its three-field
+form is filled with the supplied business email, contact and legal company
+name, but **I Agree has not been clicked**. The page is dated June 23, 2026.
+Section 4.8 states insurance requirements: commercial general liability of
+USD 1 million per occurrence / USD 2 million aggregate, professional liability
+of USD 2 million per occurrence, and cyber liability of USD 5 million per
+occurrence. The terms also contain arbitration provisions. Action-time owner
+confirmation or clarification with Toast is pending; no coverage is asserted.
+[Current terms](https://pos.toasttab.com/api-documentation-license-agreement)
+
 **Subject** — U.S. ordering integration partner inquiry for Xprout
 
 > Hello Toast Partnerships,
@@ -59,6 +69,12 @@ Add this signature to text requests.
 
 ## Lightspeed Restaurant K-Series
 
+The U.S. partner form is prepared with the supplied contact/company details,
+country United States, Build an integration, and Restaurant. It has not been
+submitted. The phone number and authorization for the form's stated automated
+call/SMS contact are pending owner input. The initial intake has no free-text
+field for specifying K-Series; provide that detail in the follow-up.
+
 **Subject** — K-Series U.S. integration and demo access for Xprout
 
 > Hello Lightspeed Integration Partnerships,
@@ -79,7 +95,7 @@ Add this signature to text requests.
   · [K-Series OpenAPI](https://api-docs.lsk.lightspeed.app/source.json)
 - Apply for K-Series partner access first. Approved partners request the
   API client and demo business separately in the Demo Developer Portal.
-  [Integration partner form](https://www.lightspeedhq.com/uk/partners/integrate/#become-a-partner)
+  [Integration partner form](https://www.lightspeedhq.com/partners/integrate/#form)
   · [Demo Developer Portal](https://developer-portal.lsk-demo.app/)
   · [Portal approval process](https://api-portal.lsk.lightspeed.app/guides/tutorials/developer-portal)
 
