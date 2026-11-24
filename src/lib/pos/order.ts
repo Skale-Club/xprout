@@ -33,5 +33,5 @@ export function buildMappedSandboxOrder(order: MappedOrder): SandboxOrderInput {
     return { variationId: line.variationId!, version: line.version!, quantity: line.quantity }
   })
   if (!Number.isSafeInteger(totalMinor) || !Number.isFinite(order.total) || Math.round(order.total * 100) !== totalMinor) refuse('total_mismatch', 'The order total does not match the POS item total')
-  return { idempotencyKey: `xprout-pos-${order.jobId}`, reference: order.id, items }
+  return { idempotencyKey: `xprout-pos-${order.jobId}`, reference: order.id, totalMinor, currency: order.currency, items }
 }

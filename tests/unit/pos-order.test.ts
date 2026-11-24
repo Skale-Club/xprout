@@ -12,7 +12,9 @@ describe('Xprout to POS order contract', () => {
     expect(payload.items).toEqual([{ variationId: 'VARIATION', version: 123, quantity: 2 }])
     expect(payload.reference).toBe(order.id)
     expect(buildMappedSandboxOrder(fixture())).toEqual(payload)
-    expect(Object.keys(payload).sort()).toEqual(['idempotencyKey', 'items', 'reference'])
+    expect(payload.totalMinor).toBe(2000)
+    expect(payload.currency).toBe('USD')
+    expect(Object.keys(payload).sort()).toEqual(['currency', 'idempotencyKey', 'items', 'reference', 'totalMinor'])
   })
   it.each(['awaiting_payment', 'cancelled', 'payment_failed'])('holds %s orders', status => {
     expect(() => buildMappedSandboxOrder({ ...fixture(), status })).toThrow('waiting for payment')

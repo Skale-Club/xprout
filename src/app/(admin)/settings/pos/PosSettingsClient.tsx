@@ -52,11 +52,11 @@ export default function PosSettingsClient() {
     if (cursor) params.set('cursor', cursor)
     const page = await api<SandboxCatalogPage>(`/api/admin/pos?${params}`)
     setCatalog(page.items); setNextCursor(page.cursor); setPageCursor(cursor); setVariationId('')
-    setProducts(await api<Product[]>('/api/admin/pos?view=products'))
+    setProducts(await api<Product[]>(`/api/admin/pos?${new URLSearchParams({ view: 'products', provider })}`))
   }
   return <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6">
     <header><h1 className="text-2xl font-semibold text-zinc-900">POS integrations</h1><p className="mt-2 text-sm text-zinc-600">Connect your restaurant’s point of sale with guided setup. Your platform administrator chooses which providers are available.</p></header>
-    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"><strong>Testing stage.</strong> These connections are not approved for live restaurant operations. Square currently supports a development-only Sandbox flow. Each provider must pass its complete acceptance test before production activation.</div>
+    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"><strong>Testing stage.</strong> These connections are not approved for live restaurant operations. Each provider must pass its complete acceptance test before production activation.</div>
     {message && <p role={message.error ? 'alert' : 'status'} className={`rounded-lg p-3 text-sm ${message.error ? 'bg-red-50 text-red-800' : 'bg-emerald-50 text-emerald-800'}`}>{message.text}</p>}
     {!overview && !message && <p role="status">Loading POS setup…</p>}
     {overview && <>
@@ -80,6 +80,7 @@ export default function PosSettingsClient() {
       </section>
       {guide.implementation === 'sandbox' && <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5">
         <h2 className="text-lg font-semibold">3. Connect a Sandbox account</h2>
+        {provider === 'square' && <>
         <p className="text-sm text-zinc-600">Open the intended test seller’s Square Sandbox Dashboard in this browser first, then authorize Xprout. Square Sandbox cannot sign you in from its authorization page.</p>
         <button className={button} disabled={!canConnect || !overview.squareOAuthConfigured || busy} onClick={() => void run(async () => { const result = await api<{ url: string }>('/api/admin/pos/square/authorize', {}); window.location.assign(result.url) })}>Authorize with Square Sandbox</button>
         {!overview.squareOAuthConfigured && <p className="text-sm text-amber-800">The platform administrator must configure the Square Sandbox application before account authorization is available.</p>}
@@ -91,11 +92,13 @@ export default function PosSettingsClient() {
           <select id="pos-oauth-location" className={input} value={oauthLocationId} onChange={event => setOauthLocationId(event.target.value)} disabled={busy} required><option value="">Choose a location</option>{oauthLocations.map(item => <option key={item.id} value={item.id}>{item.name} — {item.currency}</option>)}</select>
           <button className={button} disabled={busy || !oauthLocationId}>Connect this location</button>
         </form>}
-        <details className="space-y-3 rounded-lg border border-zinc-200 p-3"><summary className="cursor-pointer text-sm font-medium">Advanced developer setup: personal Sandbox token</summary>
+        </>}
+        {provider === 'toast' && <p className="text-sm text-zinc-600">Toast must approve ordering access and issue a test restaurant and application credentials first. Follow the guide above; a standard analytics account cannot submit orders. Developer-assisted credentials are required for this test connector.</p>}
+        <details className="space-y-3 rounded-lg border border-zinc-200 p-3"><summary className="cursor-pointer text-sm font-medium">Advanced developer setup: Sandbox credentials</summary>
         <form className="space-y-3" autoComplete="off" onSubmit={event => { event.preventDefault(); void run(async () => { try { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'connect', provider, accessToken: token, locationId: location })); setCatalog([]); setNextCursor(null) } finally { setToken('') } }, 'Sandbox account verified and connected. Production readiness is still pending.') }}>
-          <label className="block text-sm font-medium" htmlFor="pos-token">Sandbox access token</label>
+          <label className="block text-sm font-medium" htmlFor="pos-token">{provider === 'toast' ? 'Toast Sandbox credential JSON' : 'Sandbox access token'}</label>
           <input id="pos-token" type="password" className={input} autoComplete="off" value={token} onChange={event => setToken(event.target.value)} disabled={!canConnect || busy} required maxLength={4096} />
-          <label className="block text-sm font-medium" htmlFor="pos-location">Sandbox location ID</label>
+          <label className="block text-sm font-medium" htmlFor="pos-location">{provider === 'toast' ? 'Toast test restaurant GUID' : 'Sandbox location ID'}</label>
           <input id="pos-location" className={input} value={location} onChange={event => setLocation(event.target.value)} disabled={!canConnect || busy} required maxLength={192} />
           <button className={button} disabled={!canConnect || busy}>{busy ? 'Working…' : connection ? 'Replace Sandbox connection' : 'Verify and connect Sandbox'}</button>
         </form>
@@ -105,35 +108,35 @@ export default function PosSettingsClient() {
       {connection && canConnect && <>
         <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5">
           <h2 className="text-lg font-semibold">4. Match your test products</h2>
-          <p className="text-sm text-zinc-600">Create matching products and prices in Xprout’s development menu and Square’s Sandbox catalog. Only simple, fixed-price products are supported in this first test.</p>
+          <p className="text-sm text-zinc-600">Create matching products and prices in Xprout’s development menu and {guide.name}’s Sandbox catalog. Only simple, fixed-price products are supported in this test.</p>
           <button className={button} disabled={busy} onClick={() => void run(() => loadCatalog())}>Load Sandbox catalog</button>
           {!!catalog.length && <form className="space-y-3" onSubmit={event => { event.preventDefault(); void run(async () => { setProducts(await api<Product[]>('/api/admin/pos', { action: 'map', provider, productId, variationId, cursor: pageCursor })) }, 'Product matched to the current POS catalog.') }}>
             <label htmlFor="xprout-product" className="block text-sm font-medium">Xprout test product</label>
             <select id="xprout-product" className={input} value={productId} onChange={event => setProductId(event.target.value)} disabled={busy} required><option value="">Choose a product</option>{products.map(product => <option key={product.id} value={product.id}>{product.name} — {product.price}{product.variation_id ? ' (matched)' : ''}</option>)}</select>
-            <label htmlFor="square-product" className="block text-sm font-medium">Square Sandbox product</label>
-            <select id="square-product" className={input} value={variationId} onChange={event => setVariationId(event.target.value)} disabled={busy} required><option value="">Choose its matching variation</option>{catalog.map(item => <option key={item.id} value={item.id}>{item.name} — {item.currency} {(item.priceMinor / 100).toFixed(2)}</option>)}</select>
+            <label htmlFor="pos-product" className="block text-sm font-medium">{guide.name} Sandbox product</label>
+            <select id="pos-product" className={input} value={variationId} onChange={event => setVariationId(event.target.value)} disabled={busy} required><option value="">Choose its matching variation</option>{catalog.map(item => <option key={item.id} value={item.id}>{item.name} — {item.currency} {(item.priceMinor / 100).toFixed(2)}</option>)}</select>
             <button className={button} disabled={busy || !productId || !variationId}>Save product match</button>
           </form>}
-          {!catalog.length && <p className="text-sm text-zinc-500">No eligible products loaded. Check fixed prices, location availability and required modifiers in Square.</p>}
+          {!catalog.length && <p className="text-sm text-zinc-500">No eligible products loaded. Check fixed prices, availability and required modifiers in {guide.name}.</p>}
           {nextCursor && <button className="text-sm text-blue-700 underline disabled:opacity-40" disabled={busy} onClick={() => void run(() => loadCatalog(nextCursor))}>Next catalog page</button>}
         </section>
         <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5">
           <h2 className="text-lg font-semibold">5. Send a Xprout test order and read it back</h2>
           <p className="text-sm text-zinc-600">Place an immediate pickup order in the development menu using the matched products. Use no modifiers, notes, taxes, discounts or tips in this first acceptance test. Add its order ID below, then send the delivery. Waiting-for-payment orders are held.</p>
-          <form className="flex flex-col gap-3 sm:flex-row" onSubmit={event => { event.preventDefault(); void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'queue', orderId })); setOrderId('') }, 'Order added to the durable POS delivery queue.') }}>
+          <form className="flex flex-col gap-3 sm:flex-row" onSubmit={event => { event.preventDefault(); void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'queue', provider, orderId })); setOrderId('') }, 'Order added to the durable POS delivery queue.') }}>
             <label htmlFor="pos-order" className="sr-only">Xprout development order ID</label>
             <input id="pos-order" className={input} placeholder="Xprout development order ID" value={orderId} onChange={event => setOrderId(event.target.value)} required disabled={busy} />
             <button className={`${button} shrink-0`} disabled={busy}>Add test order</button>
           </form>
           <button className="text-sm text-blue-700 underline disabled:opacity-40" disabled={busy} onClick={() => void run(load)}>Reload deliveries</button>
-          <ul className="space-y-3">{overview.jobs.map(job => <li key={job.id} className="space-y-2 rounded-lg border border-zinc-200 p-3 text-sm">
+          <ul className="space-y-3">{overview.jobs.filter(job => job.provider === provider).map(job => <li key={job.id} className="space-y-2 rounded-lg border border-zinc-200 p-3 text-sm">
             <p className="break-all font-medium">Xprout order {job.orderId}</p>
-            <p>Delivery: {job.state}. Attempts: {job.attempts}/5.{job.externalId && <> Square order: <span className="break-all">{job.externalId}</span>. Status: {job.externalState}. Pickup: {job.fulfillmentState ?? 'not read back'}.</>}</p>
+            <p>Delivery: {job.state}. Attempts: {job.attempts}/5.{job.externalId && <> {guide.name} order: <span className="break-all">{job.externalId}</span>. Status: {job.externalState}. Pickup: {job.fulfillmentState ?? 'not read back'}.</>}</p>
             {job.paymentId && <p className="break-all">Synthetic Sandbox payment verified: {job.paymentId}. No card was charged.</p>}
             {job.errorCode && <p role="status" className="text-amber-800">Needs attention: {job.errorCode.replaceAll('_', ' ')}.</p>}
-            {job.state !== 'submitted' && <button className={button} disabled={busy || job.attempts >= 5} onClick={() => void run(async () => { try { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'send', jobId: job.id })) } finally { await load() } }, 'Square Sandbox accepted the order. Payment and kitchen acceptance are separate checks.')}>Send / retry same delivery</button>}
-            {job.externalId && <button className={`${button} ml-2`} disabled={busy} onClick={() => void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'status', jobId: job.id })) }, 'Order status read back from Square Sandbox.')}>Refresh status</button>}
-            {job.externalId && !job.paymentId && <button className={`${button} ml-2`} disabled={busy} onClick={() => void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'sandbox-payment', jobId: job.id })) }, 'Synthetic payment recorded and verified in Square Sandbox. No card was charged.')}>Record synthetic Sandbox payment</button>}
+            {job.state !== 'submitted' && <button className={button} disabled={busy || job.attempts >= 5} onClick={() => void run(async () => { try { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'send', jobId: job.id })) } finally { await load() } }, `${guide.name} Sandbox accepted the order. Payment and kitchen acceptance are separate checks.`)}>Send / retry same delivery</button>}
+            {job.externalId && <button className={`${button} ml-2`} disabled={busy} onClick={() => void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'status', jobId: job.id })) }, `Order status read back from ${guide.name} Sandbox.`)}>Refresh status</button>}
+            {provider === 'square' && job.externalId && !job.paymentId && <button className={`${button} ml-2`} disabled={busy} onClick={() => void run(async () => { setOverview(await api<PosOverview>('/api/admin/pos', { action: 'sandbox-payment', jobId: job.id })) }, 'Synthetic payment recorded and verified in Square Sandbox. No card was charged.')}>Record synthetic Sandbox payment</button>}
           </li>)}</ul>
         </section>
       </>}

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { authorizeAdminActor } from './admin-actor'
 import type { AdminMenuQuery } from './admin-menus'
-import { POS_PROVIDERS, PosError, type PosActor, type PosConnection, type PosJob, type PosOverview, type PosProvider, type SandboxCatalogItem, type SandboxOrderInput } from '../pos/types'
+import { POS_PROVIDERS, POS_SANDBOX_ORDER_PROVIDERS, posProvider, PosError, type PosActor, type PosConnection, type PosJob, type PosOverview, type PosProvider, type SandboxCatalogItem, type SandboxOrderInput } from '../pos/types'
 import { buildMappedSandboxOrder, type MappedOrder } from '../pos/order'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -58,11 +58,11 @@ export async function disconnectPos(query: AdminMenuQuery, actor: PosActor, prov
   await authorize(query, actor, true)
   await query(`UPDATE public.pos_connections SET active=false,token_ciphertext=NULL,revision=revision+1,updated_at=now() WHERE tenant_id=$1 AND provider=$2 AND active`, [actor.tenantId, provider])
 }
-export async function posProductOptions(query: AdminMenuQuery, actor: PosActor) {
-  await authorize(query, actor, false)
+export async function posProductOptions(query: AdminMenuQuery, actor: PosActor, provider: PosProvider = 'square') {
+  await readPosConnection(query, actor, provider)
   return (await query(`SELECT p.id,p.name,p.price,CASE WHEN m.connection_revision=c.revision THEN m.variation_id ELSE NULL END AS variation_id FROM public.products p LEFT JOIN public.pos_product_mappings m
-    ON m.tenant_id=p.tenant_id AND m.product_id=p.id AND m.provider='square' JOIN public.pos_connections c ON c.tenant_id=p.tenant_id AND c.provider='square' AND c.active
-    WHERE p.tenant_id=$1 ORDER BY p.name,p.id LIMIT 200`, [actor.tenantId])).rows
+    ON m.tenant_id=p.tenant_id AND m.product_id=p.id AND m.provider=$2 JOIN public.pos_connections c ON c.tenant_id=p.tenant_id AND c.provider=$2 AND c.active
+    WHERE p.tenant_id=$1 ORDER BY p.name,p.id LIMIT 200`, [actor.tenantId, provider])).rows
 }
 export async function mapPosProduct(query: AdminMenuQuery, actor: PosActor, provider: PosProvider, productId: string, item: SandboxCatalogItem, revision: number) {
   id(productId); const connection = await readPosConnection(query, actor, provider, true)
@@ -81,32 +81,40 @@ export async function enqueueSandboxOrder(query: AdminMenuQuery, tenantId: strin
     SELECT c.tenant_id,c.provider,o.id,c.revision FROM public.pos_connections c
     JOIN public.pos_tenant_access a ON a.tenant_id=c.tenant_id AND c.provider=ANY(a.providers)
     JOIN public.orders o ON o.tenant_id=c.tenant_id AND o.id=$2
-    WHERE c.tenant_id=$1 AND c.active AND c.provider='square' AND o.status IN ('pending','paid')
-    ON CONFLICT(tenant_id,provider,order_id) DO NOTHING`, [tenantId, orderId])
+    WHERE c.tenant_id=$1 AND c.active AND c.provider=ANY($3::text[]) AND o.status IN ('pending','paid')
+    ON CONFLICT(tenant_id,provider,order_id) DO NOTHING`, [tenantId, orderId, POS_SANDBOX_ORDER_PROVIDERS])
 }
-export async function enqueuePosOrder(query: AdminMenuQuery, actor: PosActor, orderId: string) {
-  await readPosConnection(query, actor, 'square', true); id(orderId)
+export async function enqueuePosOrder(query: AdminMenuQuery, actor: PosActor, orderId: string, provider: PosProvider = 'square') {
+  if (!POS_SANDBOX_ORDER_PROVIDERS.includes(provider)) throw new PosError(409, 'connector_pending', 'This provider cannot submit orders yet')
+  await readPosConnection(query, actor, provider, true); id(orderId)
   if (!(await query('SELECT id FROM public.orders WHERE tenant_id=$1 AND id=$2', [actor.tenantId, orderId])).rows.length) throw new PosError(404, 'order_not_found', 'Order not found')
   await enqueueSandboxOrder(query, actor.tenantId, orderId)
-  const job = (await query('SELECT id FROM public.pos_order_deliveries WHERE tenant_id=$1 AND provider=$2 AND order_id=$3', [actor.tenantId, 'square', orderId])).rows[0]
+  const job = (await query('SELECT id FROM public.pos_order_deliveries WHERE tenant_id=$1 AND provider=$2 AND order_id=$3', [actor.tenantId, provider, orderId])).rows[0]
   if (!job) throw new PosError(409, 'order_not_releasable', 'The order is waiting for payment or has been cancelled')
 }
-async function mappedPayload(query: AdminMenuQuery, actor: PosActor, jobId: string, orderId: string, revision: number): Promise<SandboxOrderInput> {
+async function mappedPayload(query: AdminMenuQuery, actor: PosActor, jobId: string, orderId: string, revision: number, provider: PosProvider): Promise<SandboxOrderInput> {
   const row = (await query(`SELECT id,order_type,status,currency,total,to_jsonb(o)->>'tax_cents' AS tax_cents,to_jsonb(o)->>'discount_cents' AS discount_cents,
     tip_cents,delivery_fee_cents,to_jsonb(o)->>'scheduled_for' AS scheduled_for FROM public.orders o WHERE tenant_id=$1 AND id=$2`, [actor.tenantId, orderId])).rows[0]
   if (!row) throw new PosError(404, 'order_not_found', 'Order not found')
   const lines = (await query(`SELECT i.quantity,i.unit_price,i.selected_options,i.ingredient_modifications,i.notes,m.variation_id,m.catalog_version,m.price_minor,m.currency
     FROM public.order_items i JOIN public.orders o ON o.id=i.order_id AND o.tenant_id=$1
-    LEFT JOIN public.pos_product_mappings m ON m.tenant_id=o.tenant_id AND m.provider='square' AND m.product_id=i.product_id AND m.connection_revision=$3
-    WHERE i.order_id=$2 ORDER BY i.id LIMIT 21`, [actor.tenantId, orderId, revision])).rows
+    LEFT JOIN public.pos_product_mappings m ON m.tenant_id=o.tenant_id AND m.provider=$4 AND m.product_id=i.product_id AND m.connection_revision=$3
+    WHERE i.order_id=$2 ORDER BY i.id LIMIT 21`, [actor.tenantId, orderId, revision, provider])).rows
   const order: MappedOrder = { id: orderId, jobId, type: String(row.order_type), status: String(row.status), currency: String(row.currency), total: Number(row.total),
     taxCents: Number(row.tax_cents ?? 0), discountCents: Number(row.discount_cents ?? 0), tipCents: Number(row.tip_cents ?? 0), deliveryFeeCents: Number(row.delivery_fee_cents ?? 0), scheduledFor: row.scheduled_for,
     lines: lines.map(line => ({ quantity: Number(line.quantity), unitPrice: Number(line.unit_price), variationId: line.variation_id == null ? null : String(line.variation_id), version: line.catalog_version == null ? null : Number(line.catalog_version), priceMinor: line.price_minor == null ? null : Number(line.price_minor), currency: line.currency == null ? null : String(line.currency), selectedOptions: line.selected_options, ingredientModifications: line.ingredient_modifications, notes: line.notes == null ? null : String(line.notes) })) }
   return buildMappedSandboxOrder(order)
 }
-export async function claimPosJob(query: AdminMenuQuery, actor: PosActor, jobId: string) {
-  id(jobId); const connection = await readPosConnection(query, actor, 'square', true)
-  const job = (await query('SELECT * FROM public.pos_order_deliveries WHERE tenant_id=$1 AND id=$2 AND provider=$3 FOR UPDATE', [actor.tenantId, jobId, 'square'])).rows[0]
+export async function posJobProvider(query: AdminMenuQuery, actor: PosActor, jobId: string): Promise<PosProvider> {
+  id(jobId); await authorize(query, actor, false)
+  const job = (await query('SELECT provider FROM public.pos_order_deliveries WHERE tenant_id=$1 AND id=$2', [actor.tenantId, jobId])).rows[0]
+  if (!job) throw new PosError(404, 'job_not_found', 'POS delivery not found')
+  return posProvider(job.provider)
+}
+export async function claimPosJob(query: AdminMenuQuery, actor: PosActor, jobId: string, provider: PosProvider = 'square') {
+  id(jobId); const connection = await readPosConnection(query, actor, provider, true)
+  if (!POS_SANDBOX_ORDER_PROVIDERS.includes(provider)) throw new PosError(409, 'connector_pending', 'This provider cannot submit orders yet')
+  const job = (await query('SELECT * FROM public.pos_order_deliveries WHERE tenant_id=$1 AND id=$2 AND provider=$3 FOR UPDATE', [actor.tenantId, jobId, provider])).rows[0]
   if (!job) throw new PosError(404, 'job_not_found', 'POS delivery not found')
   if (job.state === 'submitted') return { submitted: true as const, externalId: String(job.external_id) }
   if (Number(job.connection_revision) !== connection.revision) throw new PosError(409, 'connection_changed', 'This delivery belongs to an earlier POS connection')
@@ -115,7 +123,8 @@ export async function claimPosJob(query: AdminMenuQuery, actor: PosActor, jobId:
   try {
     const current = (await query(`SELECT status FROM public.orders WHERE tenant_id=$1 AND id=$2`, [actor.tenantId, job.order_id])).rows[0]
     if (!current || !['pending','paid','preparing','ready','done'].includes(String(current.status))) throw new PosError(409, 'order_not_releasable', 'The order is waiting for payment or has been cancelled')
-    payload = job.payload ? job.payload as SandboxOrderInput : await mappedPayload(query, actor, jobId, String(job.order_id), connection.revision)
+    if (provider === 'toast' && current.status !== 'pending') throw new PosError(409, 'toast_payment_unverified', 'Toast currently accepts only pending test orders; paid or progressed orders need the verified payment integration')
+    payload = job.payload ? job.payload as SandboxOrderInput : await mappedPayload(query, actor, jobId, String(job.order_id), connection.revision, provider)
   }
   catch (error) {
     if (!(error instanceof PosError)) throw error
@@ -133,29 +142,30 @@ export async function settlePosJob(query: AdminMenuQuery, tenantId: string, jobI
     WHERE tenant_id=$1 AND id=$2 AND lease_token=$3 AND state='sending' RETURNING id`, [tenantId, jobId, leaseToken, 'errorCode' in result ? 'failed' : 'submitted', 'externalId' in result ? result.externalId : null, 'state' in result ? result.state : null, 'errorCode' in result ? result.errorCode : null, 'fulfillmentState' in result ? result.fulfillmentState ?? null : null])).rows
   if (rows.length !== 1) throw new PosError(409, 'lease_expired', 'POS delivery ownership changed; reload its status')
 }
-export async function refreshPosJob(query: AdminMenuQuery, actor: PosActor, jobId: string, result: { externalId: string; state: string; fulfillmentState?: string }, revision: number) {
-  const connection = await readPosConnection(query, actor, 'square', true)
+export async function refreshPosJob(query: AdminMenuQuery, actor: PosActor, jobId: string, result: { externalId: string; state: string; fulfillmentState?: string }, revision: number, provider: PosProvider = 'square') {
+  const connection = await readPosConnection(query, actor, provider, true)
   if (revision !== connection.revision) throw new PosError(409, 'connection_changed', 'The POS connection changed')
-  await query(`UPDATE public.pos_order_deliveries SET external_state=$4,fulfillment_state=$6,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND external_id=$3 AND provider='square' AND connection_revision=$5 AND state='submitted'`, [actor.tenantId, jobId, result.externalId, result.state, revision, result.fulfillmentState ?? null])
+  const saved = await query(`UPDATE public.pos_order_deliveries SET external_state=$4,fulfillment_state=$6,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND external_id=$3 AND provider=$7 AND connection_revision=$5 AND state='submitted' RETURNING id`, [actor.tenantId, jobId, result.externalId, result.state, revision, result.fulfillmentState ?? null, provider])
+  if (saved.rows.length !== 1) throw new PosError(409, 'connection_changed', 'The POS delivery changed; reload its status')
 }
-export async function sandboxPaymentFacts(query: AdminMenuQuery, actor: PosActor, jobId: string) {
-  id(jobId); const connection = await readPosConnection(query, actor, 'square')
+export async function sandboxPaymentFacts(query: AdminMenuQuery, actor: PosActor, jobId: string, provider: PosProvider = 'square') {
+  id(jobId); const connection = await readPosConnection(query, actor, provider)
   const row = (await query(`SELECT d.external_id,d.order_id,o.total,o.currency FROM public.pos_order_deliveries d
     JOIN public.orders o ON o.id=d.order_id AND o.tenant_id=d.tenant_id
-    WHERE d.tenant_id=$1 AND d.id=$2 AND d.provider='square' AND d.connection_revision=$3 AND d.state='submitted'
-    AND o.status IN ('pending','paid','preparing','ready','done')`, [actor.tenantId, jobId, connection.revision])).rows[0]
+    WHERE d.tenant_id=$1 AND d.id=$2 AND d.provider=$4 AND d.connection_revision=$3 AND d.state='submitted'
+    AND o.status IN ('pending','paid','preparing','ready','done')`, [actor.tenantId, jobId, connection.revision, provider])).rows[0]
   if (!row || !row.external_id) throw new PosError(409, 'order_not_payable', 'Choose a submitted, active test order')
   return { connection, externalId: String(row.external_id), reference: String(row.order_id), amountMinor: Math.round(Number(row.total) * 100), currency: String(row.currency) }
 }
-export async function recordPosSandboxPayment(query: AdminMenuQuery, actor: PosActor, jobId: string, revision: number, paymentId: string) {
-  const connection = await readPosConnection(query, actor, 'square', true)
+export async function recordPosSandboxPayment(query: AdminMenuQuery, actor: PosActor, jobId: string, revision: number, paymentId: string, provider: PosProvider = 'square') {
+  const connection = await readPosConnection(query, actor, provider, true)
   if (revision !== connection.revision) throw new PosError(409, 'connection_changed', 'The POS connection changed')
-  const result = await query(`UPDATE public.pos_order_deliveries SET payment_id=$3,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND connection_revision=$4 AND provider='square' AND state='submitted' RETURNING id`, [actor.tenantId, jobId, paymentId, revision])
+  const result = await query(`UPDATE public.pos_order_deliveries SET payment_id=$3,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND connection_revision=$4 AND provider=$5 AND state='submitted' RETURNING id`, [actor.tenantId, jobId, paymentId, revision, provider])
   if (result.rows.length !== 1) throw new PosError(409, 'connection_changed', 'POS payment readback could not be recorded; reload the connection')
 }
-export async function submittedPosJob(query: AdminMenuQuery, actor: PosActor, jobId: string) {
-  id(jobId); const connection = await readPosConnection(query, actor, 'square')
-  const row = (await query(`SELECT external_id,order_id FROM public.pos_order_deliveries WHERE tenant_id=$1 AND id=$2 AND provider='square' AND connection_revision=$3 AND state='submitted'`, [actor.tenantId, jobId, connection.revision])).rows[0]
+export async function submittedPosJob(query: AdminMenuQuery, actor: PosActor, jobId: string, provider: PosProvider = 'square') {
+  id(jobId); const connection = await readPosConnection(query, actor, provider)
+  const row = (await query(`SELECT external_id,order_id FROM public.pos_order_deliveries WHERE tenant_id=$1 AND id=$2 AND provider=$4 AND connection_revision=$3 AND state='submitted'`, [actor.tenantId, jobId, connection.revision, provider])).rows[0]
   if (!row || !row.external_id) throw new PosError(404, 'job_not_found', 'Submitted POS delivery not found')
   return { externalId: String(row.external_id), reference: String(row.order_id) }
 }
@@ -165,13 +175,13 @@ export async function pendingPosWork(query: AdminMenuQuery, tenantId: string): P
   const owner = (await query(`SELECT p.id,p.role FROM public.pos_connections c JOIN public.profiles p ON p.id=c.connected_by
     JOIN public.app_accounts u ON u.id=p.id AND u.disabled_at IS NULL
     JOIN public.pos_tenant_access a ON a.tenant_id=c.tenant_id AND c.provider=ANY(a.providers)
-    WHERE c.tenant_id=$1 AND c.provider='square' AND c.active AND p.must_change_password=false
-    AND (p.role='superadmin' OR (p.role='store-admin' AND p.tenant_id=c.tenant_id))`, [tenantId])).rows[0]
+    WHERE c.tenant_id=$1 AND c.provider=ANY($2::text[]) AND c.active AND p.must_change_password=false
+    AND (p.role='superadmin' OR (p.role='store-admin' AND p.tenant_id=c.tenant_id))`, [tenantId, POS_SANDBOX_ORDER_PROVIDERS])).rows[0]
   if (!owner) return null
   const actor: PosActor = { actorId: String(owner.id), role: owner.role as PosActor['role'], tenantId }
   const rows = (await query(`SELECT d.id FROM public.pos_order_deliveries d JOIN public.pos_connections c ON c.tenant_id=d.tenant_id AND c.provider=d.provider AND c.active AND c.revision=d.connection_revision
-    WHERE d.tenant_id=$1 AND d.provider='square' AND d.attempts<5 AND d.next_attempt_at<=now()
-    AND (d.state IN ('pending','failed') OR (d.state='sending' AND d.lease_until<=now())) ORDER BY d.created_at LIMIT 3`, [tenantId])).rows
+    WHERE d.tenant_id=$1 AND d.provider=ANY($2::text[]) AND d.attempts<5 AND d.next_attempt_at<=now()
+    AND (d.state IN ('pending','failed') OR (d.state='sending' AND d.lease_until<=now())) ORDER BY d.created_at LIMIT 3`, [tenantId, POS_SANDBOX_ORDER_PROVIDERS])).rows
   return { actor, jobs: rows.map(row => String(row.id)) }
 }
 export async function refreshPosCredentials(query: AdminMenuQuery, actor: PosActor, revision: number, previousCiphertext: string, ciphertext: string) {

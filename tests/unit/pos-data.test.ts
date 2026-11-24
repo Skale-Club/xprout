@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AdminMenuQuery } from '@/lib/data/admin-menus'
-import { claimPosJob, enqueuePosOrder, pendingPosWork, readPosConnection, readPosOverview, setPosAccess, settlePosJob, submittedPosJob } from '@/lib/data/pos'
+import { claimPosJob, enqueuePosOrder, pendingPosWork, posJobProvider, posProductOptions, readPosConnection, readPosOverview, refreshPosJob, setPosAccess, settlePosJob, submittedPosJob } from '@/lib/data/pos'
 import type { PosActor, PosProvider, SandboxOrderInput } from '@/lib/pos/types'
 
 const tenantId = 'f22bff67-bd50-4cee-9cf5-3d209c3abac7'
@@ -176,7 +176,7 @@ describe('POS delivery ownership and retries', () => {
   it('returns exact submitted delivery evidence without relying on the latest jobs list', async () => {
     const query = database({ override: (text, values) => {
       if (!/from public\.pos_order_deliveries\b/i.test(text)) return undefined
-      expect(values).toEqual([tenantId, jobId, connection.revision])
+      expect(values).toEqual([tenantId, jobId, connection.revision, 'square'])
       return [{ external_id: 'SQUARE-ORDER', order_id: orderId }]
     } })
     await expect(submittedPosJob(query, actor, jobId)).resolves.toMatchObject({ externalId: 'SQUARE-ORDER', reference: orderId })
@@ -199,5 +199,58 @@ describe('POS delivery ownership and retries', () => {
     } })
     await expect(enqueuePosOrder(query, actor, orderId)).rejects.toMatchObject({ status: 404, code: 'order_not_found' })
     expect(query.mock.calls.some(([text]) => /^insert into public\.pos_order_deliveries\b/i.test(text))).toBe(false)
+  })
+  it('reads a job provider only within the verified tenant and does not fall back to Square', async () => {
+    const query = database({ override: (text, values) => {
+      if (!/^select provider from public\.pos_order_deliveries/i.test(text)) return undefined
+      expect(values).toEqual([tenantId, jobId])
+      return [{ provider: 'toast' }]
+    } })
+    await expect(posJobProvider(query, actor, jobId)).resolves.toBe('toast')
+    await expect(posJobProvider(query, { ...actor, tenantId: otherTenant }, jobId)).rejects.toMatchObject({ status: 403 })
+    const missing = database({ override: text => /from public\.pos_order_deliveries/i.test(text) ? [] : undefined })
+    await expect(posJobProvider(missing, actor, jobId)).rejects.toMatchObject({ code: 'job_not_found' })
+  })
+  it('claims and maps Toast with its own provider and connection revision', async () => {
+    const query = database({ providers: ['toast'], override: (text, values) => {
+      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'toast' }]
+      if (/^select \* from public\.pos_order_deliveries/i.test(text)) {
+        expect(values).toEqual([tenantId, jobId, 'toast'])
+        return [job]
+      }
+      if (/^select status from public\.orders/i.test(text)) return [{ status: 'pending' }]
+      if (/^update public\.pos_order_deliveries/i.test(text)) return [{ id: jobId }]
+      if (/from public\.products p left join public\.pos_product_mappings/i.test(text)) {
+        expect(values).toEqual([tenantId, 'toast'])
+        expect(text).toContain('m.provider=$2')
+        return []
+      }
+      return undefined
+    } })
+    await expect(claimPosJob(query, actor, jobId, 'toast')).resolves.toMatchObject({ claimed: true, connection: { provider: 'toast' } })
+    await expect(posProductOptions(query, actor, 'toast')).resolves.toEqual([])
+  })
+  it('refuses a status write when the provider or connection no longer matches the delivery', async () => {
+    const query = database({ providers: ['toast'], override: (text, values) => {
+      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'toast' }]
+      if (/^update public\.pos_order_deliveries/i.test(text)) {
+        expect(values.at(-1)).toBe('toast')
+        expect(text).toMatch(/provider=\$7/)
+        return []
+      }
+      return undefined
+    } })
+    await expect(refreshPosJob(query, actor, jobId, { externalId: 'toast-order', state: 'OPEN' }, 3, 'toast')).rejects.toMatchObject({ code: 'connection_changed' })
+  })
+  it('does not export an already paid Toast order as an unpaid POS check', async () => {
+    const query = database({ providers: ['toast'], override: text => {
+      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'toast' }]
+      if (/^select \* from public\.pos_order_deliveries/i.test(text)) return [job]
+      if (/^select status from public\.orders/i.test(text)) return [{ status: 'paid' }]
+      if (/^update public\.pos_order_deliveries/i.test(text)) return [{ id: jobId }]
+      return undefined
+    } })
+    await expect(claimPosJob(query, actor, jobId, 'toast')).resolves.toMatchObject({ blocked: true, error: { code: 'toast_payment_unverified' } })
+    expect(query.mock.calls.some(([text]) => /state='sending'/i.test(text))).toBe(false)
   })
 })

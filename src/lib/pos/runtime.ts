@@ -1,10 +1,11 @@
 import { ownedAdminTransaction } from '../data/admin-menus-runtime'
 import { adminMenusOwned } from '../data/admin-menus'
 import { ownedAuthSelected } from '../auth/owned-principal'
-import { claimPosJob, disconnectPos, enqueuePosOrder, mapPosProduct, posProductOptions, readPosConnection, readPosOverview, refreshPosJob, savePosConnection, setPosAccess, settlePosJob, sandboxPaymentFacts, recordPosSandboxPayment, submittedPosJob, pendingPosWork, refreshPosCredentials } from '../data/pos'
+import { claimPosJob, disconnectPos, enqueuePosOrder, mapPosProduct, posProductOptions, posJobProvider, readPosConnection, readPosOverview, refreshPosJob, savePosConnection, setPosAccess, settlePosJob, sandboxPaymentFacts, recordPosSandboxPayment, submittedPosJob, pendingPosWork, refreshPosCredentials } from '../data/pos'
 import { SquareSandboxAdapter } from './square'
-import { requirePosSandbox, sealPosToken } from './security'
-import { PosError, type PosActor, type PosProvider } from './types'
+import { ToastSandboxAdapter } from './toast'
+import { openPosToken, requirePosSandbox, sealPosToken } from './security'
+import { POS_SANDBOX_ORDER_PROVIDERS, PosError, type PosActor, type PosProvider, type PosSandboxAdapter } from './types'
 import { readPosGrant } from './oauth-runtime'
 import { refreshSquareSandboxToken } from './square-oauth'
 
@@ -23,13 +24,22 @@ export const readPos = overview
 export async function changePosAccess(actor: PosActor, providers: PosProvider[]) {
   requireOwned(); requirePosSandbox(); await ownedAdminTransaction(true, query => setPosAccess(query, actor, providers)); return overview(actor)
 }
-function requireSquare(provider: PosProvider) {
-  if (provider !== 'square') throw new PosError(409, 'connector_pending', 'This provider is awaiting its connector and provider acceptance; follow the setup guide')
+function requireConnector(provider: PosProvider) {
+  if (!POS_SANDBOX_ORDER_PROVIDERS.includes(provider)) throw new PosError(409, 'connector_pending', 'This provider is awaiting its connector and provider acceptance; follow the setup guide')
 }
-async function square(actor: PosActor, provider: PosProvider) {
-  requireOwned(); requirePosSandbox(); requireSquare(provider)
+function createAdapter(provider: PosProvider, credential: string, locationId: string): PosSandboxAdapter {
+  requireConnector(provider)
+  if (provider === 'toast') return new ToastSandboxAdapter(credential, locationId)
+  if (provider === 'square') return new SquareSandboxAdapter(credential, locationId)
+  throw new PosError(409, 'connector_pending', 'This provider does not have an executable adapter')
+}
+async function connectedAdapter(actor: PosActor, provider: PosProvider) {
+  requireOwned(); requirePosSandbox(); requireConnector(provider)
   const connection = await ownedAdminTransaction(false, query => readPosConnection(query, actor, provider))
-  return { connection, adapter: new SquareSandboxAdapter(await squareAccessToken(actor, connection), connection.locationId) }
+  return { connection, adapter: createAdapter(provider, await connectionCredential(actor, connection), connection.locationId) }
+}
+async function connectionCredential(actor: PosActor, connection: { provider: PosProvider; ciphertext: string; revision: number; merchantId: string }) {
+  return connection.provider === 'square' ? squareAccessToken(actor, connection) : openPosToken(connection.ciphertext, actor.tenantId, connection.provider)
 }
 async function squareAccessToken(actor: PosActor, connection: { ciphertext: string; revision: number; merchantId: string }) {
   const grant = readPosGrant(connection.ciphertext, actor.tenantId)
@@ -44,12 +54,12 @@ async function squareAccessToken(actor: PosActor, connection: { ciphertext: stri
   return refreshed.accessToken
 }
 export async function connectPos(actor: PosActor, provider: PosProvider, accessToken: string, locationId: string) {
-  requireOwned(); requirePosSandbox(); requireSquare(provider)
-  // Permission check before decrypting, accepting credentials or reaching Square.
+  requireOwned(); requirePosSandbox(); requireConnector(provider)
+  // Permission check before decrypting, accepting credentials or reaching the provider.
   const before = await overview(actor)
   if (!before.allowedProviders.includes(provider)) throw new PosError(403, 'provider_disabled', 'Your administrator has not enabled this POS')
   const ciphertext = sealPosToken(accessToken, actor.tenantId, provider)
-  const verified = await new SquareSandboxAdapter(accessToken, locationId).verifyConnection()
+  const verified = await createAdapter(provider, accessToken, locationId).verifyConnection()
   if (!['USD','CAD','GBP','EUR','AUD','BRL'].includes(verified.currency)) throw new PosError(422, 'unsupported_currency', 'This connector has not been validated for the location currency')
   await ownedAdminTransaction(true, query => savePosConnection(query, actor, provider, { ...verified, ciphertext }))
   return overview(actor)
@@ -58,32 +68,39 @@ export async function stopPos(actor: PosActor, provider: PosProvider) {
   requireOwned(); requirePosSandbox(); await ownedAdminTransaction(true, query => disconnectPos(query, actor, provider)); return overview(actor)
 }
 export async function catalogPos(actor: PosActor, provider: PosProvider, cursor?: string) {
-  const { adapter } = await square(actor, provider)
+  const { adapter } = await connectedAdapter(actor, provider)
   return adapter.listCatalog(cursor)
 }
-export async function productOptionsPos(actor: PosActor) {
-  requireOwned(); return ownedAdminTransaction(false, query => posProductOptions(query, actor))
+export async function productOptionsPos(actor: PosActor, provider: PosProvider = 'square') {
+  requireOwned(); return ownedAdminTransaction(false, query => posProductOptions(query, actor, provider))
 }
 export async function mapProductPos(actor: PosActor, provider: PosProvider, productId: string, variationId: string, cursor?: string) {
-  const { adapter, connection } = await square(actor, provider)
+  const { adapter, connection } = await connectedAdapter(actor, provider)
   const catalog = await adapter.listCatalog(cursor), item = catalog.items.find(item => item.id === variationId)
   if (!item) throw new PosError(422, 'catalog_item_unavailable', 'Reload this catalog page and choose an available item')
   await ownedAdminTransaction(true, query => mapPosProduct(query, actor, provider, productId, item, connection.revision))
-  return productOptionsPos(actor)
+  return productOptionsPos(actor, provider)
 }
-export async function queueOrderPos(actor: PosActor, orderId: string) {
+export async function queueOrderPos(actor: PosActor, orderId: string, provider: PosProvider = 'square') {
   requireOwned(); requirePosSandbox()
-  await ownedAdminTransaction(true, query => enqueuePosOrder(query, actor, orderId))
+  requireConnector(provider)
+  await ownedAdminTransaction(true, query => enqueuePosOrder(query, actor, orderId, provider))
   return overview(actor)
 }
 export async function sendOrderPos(actor: PosActor, jobId: string) {
   requireOwned(); requirePosSandbox()
-  const claim = await ownedAdminTransaction(true, query => claimPosJob(query, actor, jobId))
+  const provider = await ownedAdminTransaction(false, query => posJobProvider(query, actor, jobId))
+  requireConnector(provider)
+  const claim = await ownedAdminTransaction(true, query => claimPosJob(query, actor, jobId, provider))
   if ('blocked' in claim) throw claim.error
   if ('submitted' in claim) return overview(actor)
   try {
-    const adapter = new SquareSandboxAdapter(await squareAccessToken(actor, claim.connection), claim.connection.locationId)
+    const adapter = createAdapter(provider, await connectionCredential(actor, claim.connection), claim.connection.locationId)
     const result = await adapter.createOrder(claim.payload)
+    if ((claim.payload.totalMinor !== undefined && result.totalMinor !== claim.payload.totalMinor)
+      || (claim.payload.currency !== undefined && result.currency !== claim.payload.currency)) {
+      throw new PosError(409, 'provider_total_mismatch', 'The POS receipt does not match the frozen Xprout order total')
+    }
     await ownedAdminTransaction(true, query => settlePosJob(query, actor.tenantId, jobId, claim.leaseToken, result))
   } catch (error) {
     const code = error instanceof PosError ? error.code : 'delivery_unavailable'
@@ -94,19 +111,23 @@ export async function sendOrderPos(actor: PosActor, jobId: string) {
 }
 export async function payTestOrderPos(actor: PosActor, jobId: string) {
   requireOwned(); requirePosSandbox()
-  const facts = await ownedAdminTransaction(false, query => sandboxPaymentFacts(query, actor, jobId))
-  const adapter = new SquareSandboxAdapter(await squareAccessToken(actor, facts.connection), facts.connection.locationId)
+  const provider = await ownedAdminTransaction(false, query => posJobProvider(query, actor, jobId))
+  const facts = await ownedAdminTransaction(false, query => sandboxPaymentFacts(query, actor, jobId, provider))
+  const adapter = createAdapter(provider, await connectionCredential(actor, facts.connection), facts.connection.locationId)
+  if (!adapter.recordSandboxPayment) throw new PosError(409, 'payment_not_supported', 'This connector has not passed the synthetic payment flow')
   // This records a synthetic EXTERNAL tender only in Square Sandbox. It neither
   // charges a card nor changes the Xprout order's payment evidence or status.
   const payment = await adapter.recordSandboxPayment(facts.externalId, facts.reference, jobId, facts.amountMinor, facts.currency)
-  await ownedAdminTransaction(true, query => recordPosSandboxPayment(query, actor, jobId, facts.connection.revision, payment.externalId))
+  await ownedAdminTransaction(true, query => recordPosSandboxPayment(query, actor, jobId, facts.connection.revision, payment.externalId, provider))
   return statusOrderPos(actor, jobId)
 }
 export async function statusOrderPos(actor: PosActor, jobId: string) {
-  const { adapter, connection } = await square(actor, 'square')
-  const job = await ownedAdminTransaction(false, query => submittedPosJob(query, actor, jobId))
+  requireOwned(); requirePosSandbox()
+  const provider = await ownedAdminTransaction(false, query => posJobProvider(query, actor, jobId))
+  const { adapter, connection } = await connectedAdapter(actor, provider)
+  const job = await ownedAdminTransaction(false, query => submittedPosJob(query, actor, jobId, provider))
   const result = await adapter.getOrder(job.externalId, job.reference)
-  await ownedAdminTransaction(true, query => refreshPosJob(query, actor, jobId, result, connection.revision))
+  await ownedAdminTransaction(true, query => refreshPosJob(query, actor, jobId, result, connection.revision, provider))
   return overview(actor)
 }
 /** Bounded post-commit delivery; the workbench retains explicit recovery controls. */

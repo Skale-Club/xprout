@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ effective: vi.fn(), context: vi.fn(), superadmin: vi.fn(), read: vi.fn(), connect: vi.fn(), catalog: vi.fn(), access: vi.fn(), callback: vi.fn() }))
+const mocks = vi.hoisted(() => ({ effective: vi.fn(), context: vi.fn(), superadmin: vi.fn(), read: vi.fn(), connect: vi.fn(), catalog: vi.fn(), products: vi.fn(), queue: vi.fn(), access: vi.fn(), callback: vi.fn() }))
 vi.mock('@/lib/get-effective-tenant', () => ({ getEffectiveTenant: mocks.effective }))
 vi.mock('@/lib/admin/chat-context', () => ({ adminChatContext: mocks.context }))
 vi.mock('@/lib/superadmin-auth', () => ({ assertSuperadmin: mocks.superadmin }))
-vi.mock('@/lib/pos/runtime', () => ({ readPos: mocks.read, connectPos: mocks.connect, catalogPos: mocks.catalog, changePosAccess: mocks.access }))
+vi.mock('@/lib/pos/runtime', () => ({ readPos: mocks.read, connectPos: mocks.connect, catalogPos: mocks.catalog, productOptionsPos: mocks.products, queueOrderPos: mocks.queue, changePosAccess: mocks.access }))
 vi.mock('@/lib/pos/oauth-runtime', () => ({ completePosOAuth: mocks.callback }))
 import { GET, POST } from '@/app/api/admin/pos/route'
 import { PUT } from '@/app/api/superadmin/tenants/[id]/pos/route'
@@ -67,6 +67,20 @@ describe('POS HTTP authority', () => {
     const response = await GET(new Request(url))
     expect(response.status).toBe(503)
     expect(await response.text()).not.toContain('secret')
+  })
+  it('passes the selected provider to product mappings and order enqueueing', async () => {
+    mocks.products.mockResolvedValue([])
+    mocks.queue.mockResolvedValue({ jobs: [] })
+    expect((await GET(new Request(`${url}?view=products&provider=toast`))).status).toBe(200)
+    expect(mocks.products).toHaveBeenCalledWith(actor, 'toast')
+    expect((await POST(request({ action: 'queue', provider: 'toast', orderId: tenantId }))).status).toBe(200)
+    expect(mocks.queue).toHaveBeenCalledWith(actor, tenantId, 'toast')
+  })
+  it('rejects unknown providers before invoking product or queue services', async () => {
+    expect((await GET(new Request(`${url}?view=products&provider=unknown`))).status).toBe(400)
+    expect((await POST(request({ action: 'queue', provider: 'unknown', orderId: tenantId }))).status).toBe(400)
+    expect(mocks.products).not.toHaveBeenCalled()
+    expect(mocks.queue).not.toHaveBeenCalled()
   })
   it('requires independent platform authorization to grant providers', async () => {
     mocks.superadmin.mockResolvedValue(null)

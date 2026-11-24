@@ -43,13 +43,13 @@ are embedded in `src/lib/pos/registry.ts` and displayed inside the app.
 | Provider | Studied integration contract | Implementation and external requirement |
 | --- | --- | --- |
 | Square | OAuth, locations, catalog variation search, Orders, external Payments, PayOrder and order readback | Developer application/test seller configured. Credentialed Sandbox API and native development backend order/payment/replay/readback checks passed. Full browser OAuth/setup and kitchen/printer acceptance remain open. |
-| Toast | Menus/Orders; standard access is read-only; partner/custom integration is required to post orders. Unique `externalId` supports ambiguous-timeout recovery. | Connector not implemented. Obtain partner/custom ordering approval, assigned scopes and sandbox restaurant first. |
-| Clover | Platform atomic orders, merchant authorization and payment program eligibility | Connector not implemented. Resolve the program's Clover-processing requirement before promising compatibility with Xprout's Stripe checkout. Obtain test merchant and validate printer/KDS behavior separately. |
+| Toast | Menus v3 for ordering partners, explicit Menus v2 for custom access; Orders v2 write requires partner/custom authorization. Unique `externalId` supports ambiguous-timeout recovery. | Sandbox adapter and developer-assisted setup implemented, mocked contract tests passing. Credentialed acceptance, payment integration, customer self-service authorization and commercial certification remain open. |
+| Clover | Platform atomic orders, merchant authorization and external-tender bookkeeping; semi-integration has separate processing requirements | Connector not implemented. Confirm the applicable program/region permits the offered payment flow. Atomic creation has no verified retry/deduplication contract yet. Obtain test merchant and validate printer/KDS behavior separately. |
 | Lightspeed Restaurant | K-Series Order and Pay and OAuth; access restricted to partners/approved merchants | Connector not implemented. Obtain partner/demo access and identify the exact series. An L-Series or retail API is not covered by a K-Series integration. |
 | Aloha / NCR Voyix | Exact Aloha edition/API family must be established through provider onboarding | Connector not implemented. Product-specific ordering documentation, authorization, site prerequisites and test access are missing. Do not treat Aloha Cloud and installed Aloha as identical. |
 | Oracle MICROS Simphony | STS Gen 2; organization/property/revenue-center configuration and cloud versus location authentication | Connector not implemented. Oracle onboarding and a configured test environment are missing. Local transport certificates and cloud authentication are separate paths. |
-| PAR | PAR POS Cloud APIs versus PAR Ordering; agreements, discovery and self-certification. Current Ordering cart flow differs from older order endpoints. | Connector not implemented. Confirm the product/API version, processor and partner sandbox contract before implementation. |
-| Saipos | Data API is distinct from incoming-order integration | Connector not implemented. Obtain the incoming-order partner documentation and a test store. A Data API token is not evidence of order-write access. |
+| PAR | Direct PAR POS REST Order/Settings APIs versus separate PAR Ordering and Punchh products | Connector not implemented. Request the exact PAR POS APIINT access/validation contract from the POS API team. Punchh registration is not POS authorization. |
+| Saipos | Public Orders API supports incoming delivery, takeout, ticket and table orders, with separate accreditation and homologation | Public Orders documentation and developer registration path found. Connector, issued test-store credentials, evidence and homologation remain open. Data API and Logistics API are different products. |
 
 Official references:
 
@@ -64,15 +64,61 @@ Official references:
   [integration/payment requirements](https://docs.clover.com/dev/docs/application).
 - Lightspeed: [API access](https://api-portal.lsk.lightspeed.app/quick-start/intro),
   [online ordering](https://api-portal.lsk.lightspeed.app/guides/tutorials/online-ordering-basics).
-- NCR Voyix: [developer portal](https://developer.ncr.com/).
+- NCR Voyix: [current developer portal](https://developer.ncrvoyix.com/).
 - Oracle: [integration onboarding](https://www.oracle.com/europe/food-beverage/restaurant-pos-systems/pos-integrations/partners/),
   [current STS Gen 2 guide](https://docs.oracle.com/en/industries/food-beverage/simphony/omsstsg2api/introduction.html),
   [version-specific configuration](https://docs.oracle.com/cd/F32325_01/doc.192/f32328/c_web_service.htm).
-- PAR: [integration process](https://developers.partech.com/docs/dev-portal-developer-resources/welcome),
+- PAR: [POS-specific access/support](https://developers.partech.com/docs/parpos-cloud-apis/soap/contactus),
   [POS APIs](https://developers.partech.com/docs/parpos-cloud-apis/),
+  [REST Order Service](https://developers.partech.com/docs/parpos-cloud-apis/rest/orderservice),
   [Ordering changes](https://developers.partech.com/docs/ordering-api/api-changelog).
 - Saipos: [platform](https://saipos.com/),
+  [Orders API/accreditation](https://saipos-docs-order-api.readme.io/reference/introducao),
+  [Orders setup](https://saipos-docs-order-api.readme.io/reference/guia-pratico-de-integra%C3%A7%C3%A3o),
   [Data API scope](https://saipos-data-api.readme.io/reference/introducao).
+
+The commercial access requests, missing application fields and reviewable request
+draft are in [POS provider access](pos-provider-access.md). They have not been
+submitted. Provider approval and operational acceptance are part of delivery,
+not a completed checkbox in the registry.
+
+## Toast development connector
+
+The second executable adapter supports only nonproduction, immediate pickup
+with fixed-price, discrete, unmodified items visible to ordering partners. It
+authenticates the issued machine client, checks restaurant identity/currency and
+TAKE_OUT dining option, loads Menus v3 by default, maps group/item GUID pairs, quotes through
+Orders v2 and checks the frozen Xprout amount/currency before submission. Retry
+reads the provider-assigned `namingAuthority:orderUUID` first; conflict/ambiguous
+submission recovery verifies the same reference, item quantities and exact total.
+Status distinguishes NEEDS_APPROVAL from selection firing/readiness evidence.
+
+Set server-only `TOAST_SANDBOX_ORIGIN` to the exact Toast-issued HTTPS test origin
+and permit only that host through development egress after access is granted.
+There is no guessed default host or tenant-controlled URL. Production and
+non-Sandbox hosts are refused before credentials reach the network. The advanced
+developer credential input accepts encrypted JSON with `clientId`, `clientSecret`,
+`diningOptionGuid`, assigned `namingAuthority` and optional `menuGuid`; location is
+the issued restaurant GUID. Explicit `menuApiVersion: "v2"` is reserved for
+authorized custom integrations; ordering partners require v3 and
+`menus.channel:read`. V3 trusts Toast's authenticated channel filtering; V2
+requires ordering visibility at every menu/group/item. There is no fallback
+from v3 to v2 on access failure. Credentials are neither returned nor logged.
+
+The shared repositories and workbench now select the actual provider for
+connections, mappings, frozen payloads, queueing and readback. A job's provider
+is read from the authorized database; it is never silently dispatched to Square.
+Existing Square token/OAuth refresh behavior remains provider-specific.
+
+Toast has no standalone synthetic-payment operation in this implementation.
+The workbench hides that unsupported action. Already paid or progressed Xprout
+orders are blocked before Toast dispatch; only pending development test orders
+may create the unpaid check. Credentialed Toast tests, customer
+self-service authorization, payment/refund/cancel scope, kitchen acceptance and
+certification are outstanding. The public commercial partnership process includes
+signed agreements before issued Sandbox access, certification, and alpha/beta
+restaurants before general availability. A customer-specific custom integration
+is a separate authorization through that restaurant's Toast representative.
 
 ## Configure the Square development environment
 
@@ -221,7 +267,14 @@ confirms the configured environment only, not kitchen receipt.
 
 ## Next work
 
-Next exercise Xprout's complete setup/OAuth journey in the browser, then validate
+Keep the entire eight-provider project open. Two Sandbox adapters are now
+implemented (Square and Toast); only Square has credentialed API/backend
+evidence. No production connector is accepted. The next credentialed path is
+the prepared Saipos Developer registration, requiring the owner's real company
+details and direct password entry. Use issued test-store evidence to resolve its
+documented authentication/receipt/status ambiguities before automatic dispatch.
+
+Exercise Xprout's complete Square setup/OAuth journey in the browser, then validate
 Square's supported operational scope, kitchen routing and production worker
 before its release.
 While access is being obtained, request the other providers' product-specific
@@ -239,9 +292,16 @@ rejected. Probe records were rolled back. TLS used the repository's pinned,
 fingerprint-verified Supabase CA with hostname/certificate verification enabled.
 The owned production migration has not been applied.
 
-Surface critical mode: the final 13-file targeted suite passed 191 tests in
-26.72 seconds with one worker, covering POS adapters/security/OAuth/data and
-existing owned order/payment/source/webhook seams. Core POS TypeScript and scoped ESLint passed
-(zero errors; three pre-existing warnings in the surrounding components). No local server,
+Surface critical mode: the original 13-file targeted suite passed 191 tests in
+26.72 seconds. After Toast and provider routing were added, 216 tests passed
+across 15 targeted files in 63.92 seconds with one worker. Two additional V3/V2
+visibility regressions were then added: the final Toast suite passed all 14 tests
+in 0.88 seconds. The final paid-order safety gate passed 26 data/runtime tests in 3.16 seconds.
+Core POS TypeScript (including Toast) and scoped ESLint passed;
+the real Square native-backend acceptance script was rerun after the shared
+repository changes and passed again. Coverage includes adapters, security,
+OAuth, provider routing, data and existing owned order/payment/source/webhook seams.
+The surrounding component lint retains zero errors
+(three pre-existing warnings in the surrounding components). No local server,
 full application build, Docker or production changes were performed. See the
 Journal entry for final check counts and external acceptance status.
