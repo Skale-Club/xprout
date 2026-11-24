@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ effective: vi.fn(), context: vi.fn(), superadmin: vi.fn(), read: vi.fn(), connect: vi.fn(), catalog: vi.fn(), products: vi.fn(), queue: vi.fn(), reconcile: vi.fn(), access: vi.fn(), callback: vi.fn() }))
+const mocks = vi.hoisted(() => ({ effective: vi.fn(), context: vi.fn(), superadmin: vi.fn(), read: vi.fn(), connect: vi.fn(), catalog: vi.fn(), products: vi.fn(), queue: vi.fn(), reconcile: vi.fn(), access: vi.fn(), callback: vi.fn(), cloverStart: vi.fn(), cloverCallback: vi.fn() }))
 vi.mock('@/lib/get-effective-tenant', () => ({ getEffectiveTenant: mocks.effective }))
 vi.mock('@/lib/admin/chat-context', () => ({ adminChatContext: mocks.context }))
 vi.mock('@/lib/superadmin-auth', () => ({ assertSuperadmin: mocks.superadmin }))
 vi.mock('@/lib/pos/runtime', () => ({ readPos: mocks.read, connectPos: mocks.connect, catalogPos: mocks.catalog, productOptionsPos: mocks.products, queueOrderPos: mocks.queue, reconcileOrderPos: mocks.reconcile, changePosAccess: mocks.access }))
 vi.mock('@/lib/pos/oauth-runtime', () => ({ completePosOAuth: mocks.callback }))
+vi.mock('@/lib/pos/clover-oauth-runtime', () => ({ startCloverPosOAuth: mocks.cloverStart, completeCloverPosOAuth: mocks.cloverCallback }))
 import { GET, POST } from '@/app/api/admin/pos/route'
 import { PUT } from '@/app/api/superadmin/tenants/[id]/pos/route'
 import { GET as callbackGET } from '@/app/api/admin/pos/square/callback/route'
+import { POST as cloverAuthorizePOST } from '@/app/api/admin/pos/clover/authorize/route'
+import { GET as cloverCallbackGET } from '@/app/api/admin/pos/clover/callback/route'
 
 const tenantId = '11111111-1111-4111-8111-111111111111', actorId = '22222222-2222-4222-8222-222222222222'
 const actor = { tenantId, actorId, role: 'store-admin' }
@@ -23,6 +26,23 @@ beforeEach(() => {
   mocks.read.mockResolvedValue({ allowedProviders: [], connections: [], jobs: [] })
 })
 describe('POS HTTP authority', () => {
+  it('keeps Clover authorization and callback results private and redacts failures', async () => {
+    mocks.cloverStart.mockResolvedValue({ url: 'https://sandbox.dev.clover.com/oauth/v2/authorize?state=opaque' })
+    const started = await cloverAuthorizePOST(request({}))
+    expect(started.status).toBe(200)
+    expect(started.headers.get('cache-control')).toContain('no-store')
+    mocks.cloverCallback.mockResolvedValue('https://xprout.test/settings/pos?pos_provider=clover&pos_result=connected')
+    const callback = await cloverCallbackGET(new Request(`${url}/clover/callback?code=private-code`))
+    expect(callback.status).toBe(303)
+    expect(callback.headers.get('location')).toContain('/settings/pos')
+    expect(callback.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(await callback.text()).not.toContain('private-code')
+    mocks.cloverCallback.mockRejectedValue(new Error('raw-secret-provider-error'))
+    const failed = await cloverCallbackGET(new Request(`${url}/clover/callback?code=private-code`))
+    expect(failed.status).toBe(503)
+    expect(await failed.text()).not.toContain('raw-secret')
+    expect(failed.headers.get('referrer-policy')).toBe('no-referrer')
+  })
   it('requires authentication before touching the repository', async () => {
     mocks.effective.mockResolvedValue(null)
     expect((await GET(new Request(url))).status).toBe(401)
@@ -57,6 +77,15 @@ describe('POS HTTP authority', () => {
     expect(response.status).toBe(200)
     expect(mocks.connect).toHaveBeenCalledWith(actor, 'square', 'sandbox-token', 'LOCATION')
     expect(await response.text()).not.toContain('sandbox-token')
+  })
+  it('bounds developer credential JSON without truncating issued Oracle tokens', async () => {
+    mocks.connect.mockResolvedValue({ connections: [] })
+    const config = JSON.stringify({ idToken: 'a'.repeat(6000) })
+    expect((await POST(request({ action: 'connect', provider: 'simphony', accessToken: config, locationId: 'lab:1' }))).status).toBe(200)
+    expect(mocks.connect).toHaveBeenCalledWith(actor, 'simphony', config, 'lab:1')
+    mocks.connect.mockClear()
+    expect((await POST(request({ action: 'connect', provider: 'simphony', accessToken: 'a'.repeat(8001), locationId: 'lab:1' }))).status).toBe(400)
+    expect(mocks.connect).not.toHaveBeenCalled()
   })
   it('rejects an unknown catalog provider before network work', async () => {
     expect((await GET(new Request(`${url}?view=catalog&provider=attacker`))).status).toBe(400)

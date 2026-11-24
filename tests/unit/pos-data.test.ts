@@ -114,44 +114,45 @@ describe('POS data authorization and overview', () => {
   })
 })
 
-describe('Clover single-attempt delivery and reconciliation', () => {
+describe.each(['clover', 'simphony', 'par'] as const)('%s single-attempt delivery and reconciliation', provider => {
   const payload = { ...frozenPayload, totalMinor: 900, currency: 'USD' }
-  const fixture = (fields: Record<string, unknown> = {}) => database({ providers: ['clover'], override: (text, values) => {
-    if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'clover' }]
+  const fixture = (fields: Record<string, unknown> = {}) => database({ providers: [provider], override: (text, values) => {
+    if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider }]
     if (/^select\b.*from public\.pos_order_deliveries\b/is.test(text)) {
-      expect(values.slice(0, 2)).toEqual([tenantId, jobId])
+      expect(values).toEqual([tenantId, jobId, provider])
       return [{ ...job, state: 'blocked', payload, ...fields }]
     }
     if (/^select status from public\.orders/i.test(text)) return [{ status: 'pending' }]
     if (/^update public\.pos_order_deliveries/i.test(text)) return [{ id: jobId }]
     return undefined
   } })
-  it('allows the first attempt but never reclaims an expired Clover lease into another create', async () => {
-    await expect(claimPosJob(fixture({ attempts: 0, state: 'pending' }), actor, jobId, 'clover')).resolves.toMatchObject({ claimed: true })
+  it('allows the first attempt but never reclaims an expired lease into another create', async () => {
+    await expect(claimPosJob(fixture({ attempts: 0, state: 'pending' }), actor, jobId, provider)).resolves.toMatchObject({ claimed: true })
     const expired = fixture({ state: 'sending' })
-    await expect(claimPosJob(expired, actor, jobId, 'clover')).resolves.toMatchObject({ blocked: true, error: { code: 'clover_reconciliation_required' } })
+    await expect(claimPosJob(expired, actor, jobId, provider)).resolves.toMatchObject({ blocked: true, error: { code: `${provider}_reconciliation_required` } })
     expect(expired.mock.calls.some(([text]) => /attempts=attempts\+1/.test(text))).toBe(false)
   })
   it('waits for a running attempt and rejects stale connection or missing frozen evidence', async () => {
-    await expect(posReconciliationFacts(fixture({ state: 'sending', lease_until: new Date(Date.now() + 60_000) }), actor, jobId)).rejects.toMatchObject({ code: 'delivery_busy' })
-    await expect(posReconciliationFacts(fixture({ connection_revision: 2 }), actor, jobId)).rejects.toMatchObject({ code: 'connection_changed' })
-    await expect(posReconciliationFacts(fixture({ payload: null }), actor, jobId)).rejects.toMatchObject({ code: 'reconciliation_unavailable' })
-    await expect(posReconciliationFacts(fixture({ attempts: 0 }), actor, jobId)).rejects.toMatchObject({ code: 'reconciliation_unavailable' })
+    await expect(posReconciliationFacts(fixture({ state: 'sending', lease_until: new Date(Date.now() + 60_000) }), actor, jobId, false, provider)).rejects.toMatchObject({ code: 'delivery_busy' })
+    await expect(posReconciliationFacts(fixture({ connection_revision: 2 }), actor, jobId, false, provider)).rejects.toMatchObject({ code: 'connection_changed' })
+    await expect(posReconciliationFacts(fixture({ payload: null }), actor, jobId, false, provider)).rejects.toMatchObject({ code: 'reconciliation_unavailable' })
+    await expect(posReconciliationFacts(fixture({ attempts: 0 }), actor, jobId, false, provider)).rejects.toMatchObject({ code: 'reconciliation_unavailable' })
   })
   it('requires the frozen amount/currency and current connection when saving a reconciled receipt', async () => {
     const query = fixture()
     const result = { externalId: 'CLOVER-ORDER', state: 'OPEN', totalMinor: 900, currency: 'USD' }
-    await expect(completePosReconciliation(query, actor, jobId, 3, { ...result, totalMinor: 901 })).rejects.toMatchObject({ code: 'provider_total_mismatch' })
+    await expect(completePosReconciliation(query, actor, jobId, 3, { ...result, totalMinor: 901 }, provider)).rejects.toMatchObject({ code: 'provider_total_mismatch' })
     expect(query.mock.calls.some(([text]) => /^update/i.test(text))).toBe(false)
-    await expect(completePosReconciliation(query, actor, jobId, 3, result)).resolves.toBeUndefined()
+    await expect(completePosReconciliation(query, actor, jobId, 3, result, provider)).resolves.toBeUndefined()
     const write = query.mock.calls.find(([text]) => /^update/i.test(text))
-    expect(write?.[0]).toContain("provider='clover'")
+    expect(write?.[0]).toContain('provider=$7')
+    expect(write?.[1]?.[6]).toBe(provider)
     expect(write?.[1]?.slice(0, 3)).toEqual([tenantId, jobId, 'CLOVER-ORDER'])
     expect(query.mock.calls.some(([text]) => /pos_order_deliveries.*attempts=0/.test(text))).toBe(false)
   })
   it('persists ambiguity as blocked instead of a retryable failed delivery', async () => {
     const query = vi.fn<AdminMenuQuery>().mockResolvedValue({ rows: [{ id: jobId }] })
-    await settlePosJob(query, tenantId, jobId, leaseToken, { errorCode: 'clover_timeout', blocked: true })
+    await settlePosJob(query, tenantId, jobId, leaseToken, { errorCode: `${provider}_timeout`, blocked: true })
     expect(query.mock.calls[0][1]?.[3]).toBe('blocked')
   })
 })
@@ -289,15 +290,15 @@ describe('POS delivery ownership and retries', () => {
     } })
     await expect(refreshPosJob(query, actor, jobId, { externalId: 'toast-order', state: 'OPEN' }, 3, 'toast')).rejects.toMatchObject({ code: 'connection_changed' })
   })
-  it('does not export an already paid Toast order as an unpaid POS check', async () => {
-    const query = database({ providers: ['toast'], override: text => {
-      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'toast' }]
-      if (/^select \* from public\.pos_order_deliveries/i.test(text)) return [job]
+  it.each(['toast', 'clover', 'simphony', 'par'] as const)('does not export an already paid %s order as an unpaid POS check', async provider => {
+    const query = database({ providers: [provider], override: text => {
+      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider }]
+      if (/^select \* from public\.pos_order_deliveries/i.test(text)) return [{ ...job, attempts: 0 }]
       if (/^select status from public\.orders/i.test(text)) return [{ status: 'paid' }]
       if (/^update public\.pos_order_deliveries/i.test(text)) return [{ id: jobId }]
       return undefined
     } })
-    await expect(claimPosJob(query, actor, jobId, 'toast')).resolves.toMatchObject({ blocked: true, error: { code: 'toast_payment_unverified' } })
+    await expect(claimPosJob(query, actor, jobId, provider)).resolves.toMatchObject({ blocked: true, error: { code: `${provider}_payment_unverified` } })
     expect(query.mock.calls.some(([text]) => /state='sending'/i.test(text))).toBe(false)
   })
 })

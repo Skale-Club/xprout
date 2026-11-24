@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AdminMenuQuery } from '@/lib/data/admin-menus'
 import { claimPosOAuthAttempt, createPosOAuthAttempt, finishPosOAuthLocation, pendingPosOAuthGrant, storePosOAuthGrant, type PosSessionActor } from '@/lib/data/pos-oauth'
-import { posNonceHash, signPosOAuthState, verifyPosOAuthState } from '@/lib/pos/security'
+import { posNonceHash, signPosOAuthState, verifyPosOAuthState, signCloverOAuthState, verifyCloverOAuthState } from '@/lib/pos/security'
 
 const tenantId = 'f22bff67-bd50-4cee-9cf5-3d209c3abac7'
 const actorId = 'd66eaa92-ae09-44aa-9f36-f9efaf0b1b1d'
@@ -58,6 +58,27 @@ describe('signed Square OAuth state', () => {
     const signed = signPosOAuthState(identity, env, now)
     expect(verifyPosOAuthState(signed.encoded, env, now + stateLifetime - 1).nonce).toBe(signed.value.nonce)
     expect(() => verifyPosOAuthState(signed.encoded, env, now + stateLifetime)).toThrow('invalid or expired')
+  })
+})
+
+describe('Clover OAuth state isolation', () => {
+  it('keeps actor, tenant and session identifiers off the provider redirect', () => {
+    const first = signCloverOAuthState(identity, env, now), second = signCloverOAuthState(identity, env, now)
+    const clear = Buffer.from(first.encoded.split('.')[0], 'base64url').toString('utf8')
+    expect(JSON.parse(clear)).toEqual({ provider: 'clover', nonce: first.value.nonce, expiresAt: now + stateLifetime })
+    for (const privateId of Object.values(identity)) expect(clear).not.toContain(privateId)
+    expect(first.value).toMatchObject({ ...identity, provider: 'clover' })
+    expect(second.value.nonce).not.toBe(first.value.nonce)
+  })
+  it('separates provider signatures and refuses tampering or expiration', () => {
+    const clover = signCloverOAuthState(identity, env, now), square = signPosOAuthState(identity, env, now)
+    expect(verifyCloverOAuthState(clover.encoded, env, now)).toMatchObject({ provider: 'clover', nonce: clover.value.nonce })
+    expect(() => verifyCloverOAuthState(square.encoded, env, now)).toThrow('invalid or expired')
+    expect(() => verifyPosOAuthState(clover.encoded, env, now)).toThrow('invalid or expired')
+    expect(() => verifyCloverOAuthState(clover.encoded, env, now + stateLifetime)).toThrow('invalid or expired')
+    const [body, signature] = clover.encoded.split('.')
+    expect(() => verifyCloverOAuthState(`${body.slice(0, -1)}A.${signature}`, env, now)).toThrow('invalid or expired')
+    expect(() => verifyCloverOAuthState(clover.encoded, { POS_ENCRYPTION_KEY: 'cd'.repeat(32) }, now)).toThrow('invalid or expired')
   })
 })
 

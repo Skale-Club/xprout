@@ -3,7 +3,7 @@ import type { PosActor } from '@/lib/pos/types'
 
 const mocks = vi.hoisted(() => {
   const adapter = { verifyConnection: vi.fn(), createOrder: vi.fn(), getOrder: vi.fn(), listCatalog: vi.fn(), reconcileOrder: vi.fn() }
-  return { adapter, square: vi.fn(), toast: vi.fn(), clover: vi.fn(), jobProvider: vi.fn(), claim: vi.fn(), settle: vi.fn(), reconciliation: vi.fn(), completeReconciliation: vi.fn(),
+  return { adapter, square: vi.fn(), toast: vi.fn(), clover: vi.fn(), simphony: vi.fn(), par: vi.fn(), jobProvider: vi.fn(), claim: vi.fn(), settle: vi.fn(), reconciliation: vi.fn(), completeReconciliation: vi.fn(),
     connection: vi.fn(), overview: vi.fn(), submitted: vi.fn(), refresh: vi.fn(), queue: vi.fn(), products: vi.fn(),
     decrypt: vi.fn(), grant: vi.fn(), payment: vi.fn(), save: vi.fn() }
 })
@@ -15,6 +15,8 @@ vi.mock('@/lib/pos/oauth-runtime', () => ({ readPosGrant: mocks.grant }))
 vi.mock('@/lib/pos/square', () => ({ SquareSandboxAdapter: class { constructor(...args: unknown[]) { mocks.square(...args); return mocks.adapter } } }))
 vi.mock('@/lib/pos/toast', () => ({ ToastSandboxAdapter: class { constructor(...args: unknown[]) { mocks.toast(...args); return mocks.adapter } } }))
 vi.mock('@/lib/pos/clover', () => ({ CloverSandboxAdapter: class { constructor(...args: unknown[]) { mocks.clover(...args); return mocks.adapter } } }))
+vi.mock('@/lib/pos/simphony', () => ({ SimphonySandboxAdapter: class { constructor(...args: unknown[]) { mocks.simphony(...args); return mocks.adapter } } }))
+vi.mock('@/lib/pos/par', () => ({ ParSandboxAdapter: class { constructor(...args: unknown[]) { mocks.par(...args); return mocks.adapter } } }))
 vi.mock('@/lib/data/pos', () => ({
   posJobProvider: mocks.jobProvider, claimPosJob: mocks.claim, settlePosJob: mocks.settle,
   readPosConnection: mocks.connection, readPosOverview: mocks.overview, submittedPosJob: mocks.submitted,
@@ -92,10 +94,10 @@ describe('POS provider dispatch', () => {
     await expect(sendOrderPos(actor, 'job')).rejects.toMatchObject({ code: 'provider_total_mismatch' })
     expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), 'tenant', 'job', 'lease', { errorCode: 'provider_total_mismatch' })
   })
-  it('blocks an uncertain Clover attempt and never creates a second order to reconcile it', async () => {
-    const cloverConnection = { ...connection, provider: 'clover' }
+  it.each(['clover', 'simphony', 'par'] as const)('blocks an uncertain %s attempt and never creates a second order to reconcile it', async provider => {
+    const cloverConnection = { ...connection, provider }
     const payload = { reference: 'order', totalMinor: 900, currency: 'USD' }
-    mocks.jobProvider.mockResolvedValue('clover')
+    mocks.jobProvider.mockResolvedValue(provider)
     mocks.claim.mockResolvedValue({ claimed: true, connection: cloverConnection, payload, leaseToken: 'lease' })
     mocks.adapter.createOrder.mockRejectedValue(new Error('network failed after acceptance'))
     await expect(sendOrderPos(actor, 'job')).rejects.toMatchObject({ code: 'delivery_unavailable' })
@@ -106,8 +108,9 @@ describe('POS provider dispatch', () => {
     await reconcileOrderPos(actor, 'job', 'clover-order')
     expect(mocks.adapter.reconcileOrder).toHaveBeenCalledWith('clover-order', payload)
     expect(mocks.adapter.createOrder).toHaveBeenCalledTimes(1)
-    expect(mocks.completeReconciliation).toHaveBeenCalledWith(expect.anything(), actor, 'job', 4, result)
-    expect(mocks.decrypt).toHaveBeenLastCalledWith('sealed', 'tenant', 'clover')
+    expect(mocks.completeReconciliation).toHaveBeenCalledWith(expect.anything(), actor, 'job', 4, result, provider)
+    expect(mocks.reconciliation).toHaveBeenCalledWith(expect.anything(), actor, 'job', false, provider)
+    expect(mocks.decrypt).toHaveBeenLastCalledWith('sealed', 'tenant', provider)
   })
   it('does not apply Clover reconciliation to a different provider or persist unverified receipts', async () => {
     await expect(reconcileOrderPos(actor, 'job', 'clover-order')).rejects.toMatchObject({ code: 'reconciliation_unavailable' })

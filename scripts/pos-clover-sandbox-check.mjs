@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import dotenv from 'dotenv'
+import { createLocalAcceptanceEnv } from './lib/pos-local-acceptance-env.mjs'
 
 const envFile = fileURLToPath(new URL('../.env.local', import.meta.url))
 const lockFile = fileURLToPath(new URL('../.env.clover-sandbox-check.lock', import.meta.url))
@@ -17,15 +17,14 @@ const apply = args.length === 1 && args[0] === '--apply'
 const result = { environment: 'sandbox', mode: apply ? 'synthetic-write-test' : 'read-only', stages: {}, productionReady: false }
 let stage = 'configuration'
 let lockOwner
+let local
 
 function fail(code) {
   throw Object.assign(new Error('Clover Sandbox acceptance check stopped.'), { code })
 }
 
 function readLocal() {
-  if (!fs.lstatSync(envFile).isFile()) fail('clover_local_env_required')
-  const content = fs.readFileSync(envFile, 'utf8')
-  const env = dotenv.parse(content)
+  const { content, env } = local.read()
   for (const key of [stateKey, orderIdKey]) {
     const count = [...content.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=`, 'gm'))].length
     if (count > 1 || (count === 1 && env[key] === undefined)) fail('clover_acceptance_state_invalid')
@@ -88,20 +87,7 @@ function saveState(state, previous, merchantId, token) {
   const next = previous === undefined
     ? content + (content && !content.endsWith('\n') ? newline : '') + line + newline
     : content.replace(assignment, () => line)
-  const temp = `${envFile}.clover-sandbox-check.${lockOwner}.tmp`
-  const fd = fs.openSync(temp, 'wx', 0o600)
-  try {
-    try {
-      fs.writeFileSync(fd, next, 'utf8')
-      fs.fsyncSync(fd)
-    } finally {
-      fs.closeSync(fd)
-    }
-    if (fs.readFileSync(envFile, 'utf8') !== content) fail('clover_local_env_changed')
-    fs.renameSync(temp, envFile)
-  } finally {
-    if (fs.existsSync(temp)) fs.unlinkSync(temp)
-  }
+  local.replace(content, next)
   return value
 }
 
@@ -120,6 +106,7 @@ async function findFixture(adapter, name, currency) {
 
 try {
   if ((args.length && !apply) || process.env.NODE_ENV === 'production') fail('clover_acceptance_configuration')
+  local = createLocalAcceptanceEnv(envFile)
   stage = 'lock'
   acquireLock()
   stage = 'configuration'
@@ -181,7 +168,7 @@ try {
 } catch (error) {
   result.apiAcceptance = 'failed'
   result.failedStage = stage
-  result.errorCode = /^clover_[a-z_]{1,50}$/.test(error?.code ?? '') ? error.code : 'clover_acceptance_failed'
+  result.errorCode = /^(?:clover|local_env)_[a-z_]{1,50}$/.test(error?.code ?? '') ? error.code : 'clover_acceptance_failed'
   process.exitCode = 1
 } finally {
   if (lockOwner) {
