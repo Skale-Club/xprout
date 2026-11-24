@@ -27,6 +27,8 @@ import { log } from '@/lib/observability/log'
 import { ordersDataOwned, OrderDataError, assertUnambiguousOrderOptionPricing, type OrderPriceGroup, type OwnedOrderRepository } from '@/lib/data/orders'
 import { withOwnedOrders } from '@/lib/data/orders-runtime'
 import { paymentsDataOwned } from '@/lib/data/payments'
+import { schedulePosSandbox } from '@/lib/pos/dispatch'
+import { posSandboxSelected } from '@/lib/pos/security'
 import { ownedAuthSelected, OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
 
@@ -620,9 +622,11 @@ async function handlePOST(request: Request) {
         else await recordTrustedOrderAnalyticsEvent(order.id, 'order_created')
       }
 
+      if (owned && !requiresPayment && posSandboxSelected()) await owned.enqueuePosSandbox(order.id)
       return NextResponse.json({ id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type, requires_payment: requiresPayment })
     }
     const response = ordersDataOwned() ? await withOwnedOrders(parsed.data.tenant_id, true, checkout) : await checkout()
+    if (ordersDataOwned() && response.ok) schedulePosSandbox(parsed.data.tenant_id)
     // "Order received" now only when nothing is left to pay; card orders send it when the payment is confirmed.
     if (afterCommit.email && !afterCommit.email.requiresPayment && response.ok) await notifyOrderEmail(afterCommit.email.tenantId, afterCommit.email.orderId, 'received')
     return response

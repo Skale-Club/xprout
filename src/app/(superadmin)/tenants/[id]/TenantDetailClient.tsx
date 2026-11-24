@@ -8,6 +8,7 @@ import OwnedStaffManagement from '@/components/admin/OwnedStaffManagement'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import TenantAiCard from './TenantAiCard'
 import TenantDesignVariantsCard from './TenantDesignVariantsCard'
+import TenantPosCard from './TenantPosCard'
 import TenantSubdomainCard from './TenantSubdomainCard'
 import ServiceSwitchesCard, { type ServiceSwitchValues } from './ServiceSwitchesCard'
 import { planBadgeClass } from '@/lib/plan-badge'
@@ -1352,6 +1353,7 @@ export default function TenantDetailClient({
       <TenantAiCard tenantId={tenant.id} />
 
       <TenantDesignVariantsCard tenantId={tenant.id} />
+      {native && <TenantPosCard tenantId={tenant.id} />}
 
       {/* CRM Sync section | OBS-01: surface Xphere sync state + manual re-sync */}
       {(hasXphereConnection || nativeEffects) && (

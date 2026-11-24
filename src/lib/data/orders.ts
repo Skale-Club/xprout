@@ -12,6 +12,8 @@ import { CONTACT_READY_SQL, buildOptedInContacts, type OptInOrderRow, type Order
 import { EMAIL_COLUMN, EMAIL_STATUSES, buildEmailData } from '../orders/order-email-data'
 import type { OrderEmailData, OrderEmailKind } from '../orders/order-emails'
 import type { Order, OrderItem, UserRole } from '@/types/database'
+import { posSandboxSelected } from '../pos/security'
+import { enqueueSandboxOrder } from './pos'
 
 export type OrderQuery = (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>
 export type OrderContext = { tenantId: string; role: UserRole }
@@ -133,6 +135,9 @@ export async function assertOrderRpcCompatibility(query: OrderQuery) {
 /** One authorized tenant and one bounded transaction; no generic SQL/Data API facade. */
 export class OwnedOrderRepository {
   constructor(private query: OrderQuery, readonly tenantId: string) { tenant(tenantId) }
+  async enqueuePosSandbox(orderId: string) {
+    if (posSandboxSelected()) await enqueueSandboxOrder(this.query, this.tenantId, orderId)
+  }
   async tenantSettings() {
     return ok(rows<{ id: string; is_active: boolean; name?: string | null; tenant_settings: Settings | null }>(await this.query(`SELECT
       jsonb_build_object('id',t.id,'is_active',t.is_active,'name',t.name,'tenant_settings',CASE WHEN s.tenant_id IS NULL THEN NULL ELSE ${projected(SETTINGS_COLUMNS, 's')} END) AS row

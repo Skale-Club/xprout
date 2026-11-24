@@ -22,6 +22,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { stripe } from '@/lib/stripe'
 import { paymentsDataOwned } from '@/lib/data/payments'
 import { withOwnedPayments } from '@/lib/data/payments-runtime'
+import { schedulePosSandbox } from '@/lib/pos/dispatch'
 import { createServiceClient } from '@/lib/supabase/server'
 import { captureSecurityEvent } from '@/lib/observability'
 import { enqueueXphereSync } from '@/lib/xphere/queue'
@@ -83,6 +84,7 @@ async function handlePOST(request: NextRequest) {
       // The payment was just confirmed: "order received" (idempotent, so a replay sends nothing).
       if(event.type==='payment_intent.succeeded'&&!('skipped' in result)){
         const intent=event.data.object as IntentFacts
+        if(intent.metadata?.tenant_id)schedulePosSandbox(intent.metadata.tenant_id)
         await notifyOrderEmail(intent.metadata?.tenant_id,intent.metadata?.order_id,'received')
       }
       return NextResponse.json(result)

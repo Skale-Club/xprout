@@ -52,6 +52,7 @@ const mainItems = [
 
 const adminPanelItems = [
   { href: '/settings/store', label: 'Store', icon: Store },
+  { href: '/settings/pos', label: 'POS integrations', icon: Building2 },
   { href: '/settings/locations', label: 'Locations', icon: Building2 },
   { href: '/settings/promo-codes', label: 'Promo codes', icon: Tag },
   { href: '/settings/subscription', label: 'Subscription', icon: CreditCard },

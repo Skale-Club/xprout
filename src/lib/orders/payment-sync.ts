@@ -16,6 +16,7 @@
  */
 import { paymentsDataOwned, PaymentDataError } from '@/lib/data/payments'
 import { withOwnedPayments } from '@/lib/data/payments-runtime'
+import { schedulePosSandbox } from '@/lib/pos/dispatch'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getTenantCurrency, toStripeAmount } from '@/lib/stripe'
 import { recordTrustedOrderAnalyticsEvent } from '@/lib/analytics/server'
@@ -70,6 +71,7 @@ export async function applyPaymentSignal(
   signal: PaymentSignal,
 ): Promise<PaymentSyncResult> {
   const result = await applyPaymentSignalToOrder(supabase, intent, signal)
+  if (paymentsDataOwned() && result.ok && result.changed && result.status === 'paid' && intent.metadata?.tenant_id) schedulePosSandbox(intent.metadata.tenant_id)
   if (result.ok && result.changed && result.status === 'paid') await notifyOrderEmail(intent.metadata?.tenant_id, intent.metadata?.order_id, 'received')
   return result
 }
