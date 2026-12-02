@@ -93,6 +93,7 @@ export async function enqueueXphereSync(
   reason: SyncReason,
   opts?: EnqueueXphereOpts,
 ): Promise<void> {
+  if (isPlayReviewTenantId(tenantId)) return
   if (ownedAuthSelected() || tenantEffectsSelected()) {
     // Owned producers never publish a legacy thin message to a Source reader.
     // Financial writers should record this same intention in their own TX;
