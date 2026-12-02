@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from 'jose'
-import { verifyGoogleIdentity, verifyPlayReviewIdentity } from '@/lib/auth/google-identity'
+import { verifyGoogleIdentity, verifyPlayReviewGuestIdentity, verifyPlayReviewIdentity } from '@/lib/auth/google-identity'
 
 const now = new Date('2026-11-03T18:00:00Z')
 const seconds = now.getTime() / 1000
@@ -36,6 +36,24 @@ describe('isolated Play reviewer signed identity', () => {
     { firebase: { sign_in_provider: 'password', tenant: 'other' } }, { auth_time: seconds - 301 },
   ])('rejects a mismatched reviewer claim %j', async patch => {
     await expect(verifyPlayReviewIdentity(await token({ ...claims, ...patch }), pins, { keys, now })).rejects.toThrow()
+  })
+})
+
+describe('isolated Play reviewer guest phone proof', () => {
+  const pins = { projectId: 'xprout-play-review-fixture', subject: 'fixture-guest', phone: '+12025550132' }
+  const claims = { sub: pins.subject, aud: pins.projectId, iss: 'https://securetoken.google.com/' + pins.projectId,
+    firebase: { sign_in_provider: 'phone' }, phone_number: pins.phone }
+  it('accepts a recently signed provider phone with the exact pins', async () => {
+    await expect(verifyPlayReviewGuestIdentity(await token(claims), pins, { keys, now })).resolves.toEqual({
+      ...pins, authenticatedAt: seconds, provider: 'phone',
+    })
+  })
+  it.each([
+    { aud: [pins.projectId] }, { aud: 'skaleclub' }, { sub: 'other-guest' }, { phone_number: '+12025550133' },
+    { firebase: { sign_in_provider: 'password' } }, { firebase: { sign_in_provider: 'phone', tenant: 'foreign' } },
+    { auth_time: seconds - 301 },
+  ])('rejects other project, person, phone, provider, or stale proof %j', async patch => {
+    await expect(verifyPlayReviewGuestIdentity(await token({ ...claims, ...patch }), pins, { keys, now })).rejects.toThrow()
   })
 })
 

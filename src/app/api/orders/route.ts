@@ -60,9 +60,9 @@ function allowedGuestOrderTypes(caps: TenantCapabilities): OrderType[] {
  * public menu page uses to render a private menu, and the identity an order
  * placed from it belongs to (EX-07).
  */
-async function verifiedOrderCustomer(): Promise<{ id: string; phoneE164: string | null } | null> {
+async function verifiedOrderCustomer(tenantId: string): Promise<{ id: string; phoneE164: string | null } | null> {
   if (ownedAuthSelected()) {
-    const principal = await getOwnedCustomer()
+    const principal = await getOwnedCustomer(tenantId)
     return principal ? { id: principal.userId,phoneE164: principal.phoneE164 } : null
   }
   try {
@@ -358,7 +358,7 @@ async function handlePOST(request: Request) {
       // phone-verified session, so a guest order on it must come from one. The
       // check follows the products' own menu, so leaving menu_id out of the
       // request cannot skip it. Staff orders may always use it.
-      const sessionCustomer = isStaffOrder ? null : await verifiedOrderCustomer()
+      const sessionCustomer = isStaffOrder ? null : await verifiedOrderCustomer(tenant_id)
       if (orderMenu.is_private === true && !isStaffOrder && !sessionCustomer?.phoneE164) {
         return NextResponse.json({ error: 'This menu requires signing in' }, { status: 403 })
       }

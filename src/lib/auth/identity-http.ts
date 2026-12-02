@@ -18,7 +18,9 @@ export interface IdentityHttpDependencies {
   legacyPasswordOwner?: (email: unknown, password: unknown, signal?: AbortSignal) => Promise<string | null>
   eligibleOwner?: (userId: string) => Promise<boolean>
   playReviewConfig?: () => Promise<IdentityHttpDependencies['config'] | null>
+  playReviewGuestConfig?: (phone: unknown) => Promise<IdentityHttpDependencies['config'] | null>
   playReviewLogin?: (token: string) => Promise<{ token: string; expiresAt: Date } | null>
+  playReviewGuestLogin?: (token: string) => Promise<{ token: string; expiresAt: Date } | null>
   register?: (identity: VerifiedGoogleIdentity, name: string, kind: RegistrationKind) => Promise<{ token: string; expiresAt: Date }>
   completeStaffAccess?: (identity: VerifiedGoogleIdentity, code: string, kind: 'invite'|'recovery') => Promise<{ token:string; expiresAt:Date }>
   store: {
@@ -117,10 +119,13 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
   return async (request: Request, operation: string): Promise<Response> => {
     if (!deps.enabled()) return reply({ message: 'Not found' }, 404)
     if (request.headers.get('host')?.toLowerCase() !== origin.host.toLowerCase()) return reply({ message: 'Not found' }, 404)
-    const method = ['config', 'session', 'play-review-config'].includes(operation) ? 'GET' : 'POST'
+    const reviewConfig = operation === 'play-review-config'
+    const guestConfig = operation === 'play-review-guest-config'
+    const reviewLogin = operation === 'play-review-login' || operation === 'play-review-guest-login'
+    const method = ['config', 'session'].includes(operation) || reviewConfig ? 'GET' : 'POST'
     const registration = operation === 'register-customer' || operation === 'register-business'
     const staffAccess = operation === 'accept-staff-invite' || operation === 'recover-staff'
-    if (!['config', 'session', 'challenge', 'login', 'link', 'existing-account-link', 'logout', 'revoke-all', 'play-review-config', 'play-review-login'].includes(operation) && !registration && !staffAccess) return reply({ message: 'Not found' }, 404)
+    if (!['config', 'session', 'challenge', 'login', 'link', 'existing-account-link', 'logout', 'revoke-all'].includes(operation) && !reviewConfig && !guestConfig && !reviewLogin && !registration && !staffAccess) return reply({ message: 'Not found' }, 404)
     if (registration && !deps.register) return reply({ message: 'Registration is temporarily unavailable.' }, 503)
     if (staffAccess && !deps.completeStaffAccess) return reply({ message:'Staff access is unavailable.' },503)
     if (request.method !== method) return reply({ message: 'Method not allowed' }, 405)
@@ -129,7 +134,7 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
     try {
       if (!(await deps.allowRequest(request))) return reply({ message: 'Too many attempts. Try again later.' }, 429)
       if (operation === 'config') { await deps.verifyConfig(); return reply(deps.config) }
-      if (operation === 'play-review-config') {
+      if (reviewConfig) {
         const config = await deps.playReviewConfig?.()
         return config ? reply({ apiKey: config.apiKey, projectId: config.projectId, authDomain: config.authDomain })
           : reply({ message: 'Not found' }, 404)
@@ -141,6 +146,12 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
       let body: Record<string, unknown>
       try { body = await readBody(request) }
       catch { return reply({ message: 'Invalid request' }, 400) }
+      if (guestConfig) {
+        if (Object.keys(body).some(key => key !== 'phone')) return reply({ message: 'Invalid request' }, 400)
+        const config = await deps.playReviewGuestConfig?.(body.phone)
+        return config ? reply({ apiKey: config.apiKey, projectId: config.projectId, authDomain: config.authDomain })
+          : reply({ message: 'Guest reviewer sign-in unavailable.' }, 404)
+      }
       if (operation === 'challenge') {
         const challenge = await deps.store.issueChallenge()
         const response = reply({ challenge })
@@ -163,12 +174,13 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
         return response
       }
       if (typeof body.idToken !== 'string' || !body.idToken || body.idToken.length > 16_384) return reply({ message: 'Verified sign-in required' }, 401)
-      if (operation === 'play-review-login') {
-        if (!deps.playReviewLogin) return reply({ message: 'Not found' }, 404)
+      if (reviewLogin) {
+        const exchange = operation === 'play-review-guest-login' ? deps.playReviewGuestLogin : deps.playReviewLogin
+        if (!exchange) return reply({ message: 'Not found' }, 404)
         if (request.headers.has('authorization') || cookiePresent(request, 'preview_tenant_id') || cookiePresent(request, 'xm_demo') ||
           Object.keys(body).some(key => key !== 'idToken' && key !== 'challenge')) return reply({ message: 'Invalid reviewer sign-in' }, 403)
         if (!(await claimBrowser(request, body))) return reply({ message: 'Invalid or expired browser challenge.' }, 403)
-        const next = await deps.playReviewLogin(body.idToken)
+        const next = await exchange(body.idToken)
         return next ? await rotateSession(request, next) : reply({ message: 'Reviewer sign-in could not be confirmed.' }, 401)
       }
       let identity: VerifiedGoogleIdentity

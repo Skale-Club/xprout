@@ -31,6 +31,12 @@ export async function completePlayReviewLogin(idToken: string, request: typeof f
   return ownedLoginDestination('/', request)
 }
 
+export async function completePlayReviewGuestLogin(idToken: string, request: typeof fetch = fetch) {
+  await requireLoginAuthority('owned', request)
+  const result = await post(request, '/api/identity/play-review-guest-login', { idToken, challenge: await issueBrowserChallenge(request) })
+  if (result?.authenticated !== true) throw new Error('Sign-in could not be confirmed.')
+}
+
 /** Native path only: an owned denial never initializes or falls back to legacy Auth. */
 export async function completeOwnedLogin(idToken: string, options: {
   next?: string; link?: boolean; existing?: { email: string; password: string }; customerFlow?: boolean

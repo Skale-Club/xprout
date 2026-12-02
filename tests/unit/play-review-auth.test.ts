@@ -3,7 +3,7 @@ import type { Pool } from 'pg'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createIdentityHttp, type IdentityHttpDependencies } from '@/lib/auth/identity-http'
 import { IdentityStore } from '@/lib/auth/identity-store'
-import { isPlayReviewUserId, readPlayReviewAuthConfig } from '@/lib/auth/play-review-config'
+import { isPlayReviewProjectId, isPlayReviewUserId, readPlayReviewAuthConfig } from '@/lib/auth/play-review-config'
 import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { createGoogleAccountLookup } from '@/lib/auth/google-account-lookup'
 
@@ -38,6 +38,9 @@ describe('reviewer identity policy', () => {
     expect(readPlayReviewAuthConfig()).toBeNull()
     expect(isPlayReviewUserId(userId)).toBe(true)
     expect(isPlayReviewTenantId(tenantId)).toBe(true)
+    expect(isPlayReviewProjectId(projectId)).toBe(true)
+    vi.stubEnv('PLAY_REVIEW_AUTH_PROJECT_ID', 'skaleclub')
+    expect(isPlayReviewProjectId('skaleclub')).toBe(false)
   })
 
   it('checks the exact current provider account and its verified address', async () => {
@@ -89,13 +92,13 @@ describe('reviewer native sessions', () => {
     const session = await db.store.createPlayReviewSession(db.proof)
     expect(db.status).toHaveBeenCalledWith(db.proof)
     const eligibility = db.query.mock.calls.find(([sql]) => sql.includes('JOIN public.profiles p'))
-    expect(eligibility?.[0]).toContain("b.provider='password'")
+    expect(eligibility?.[0]).toContain('b.provider=$6')
     expect(eligibility?.[0]).toContain("b.binding_proof='operator-recovery'")
-    expect(eligibility?.[0]).toContain("p.role='store-admin'")
+    expect(eligibility?.[0]).toContain('p.role=$7')
     expect(eligibility?.[0]).toContain('t.is_demo IS TRUE')
     expect(eligibility?.[0]).toContain('NOT EXISTS')
     expect(eligibility?.[0]).toContain('FOR SHARE OF p,t')
-    expect(eligibility?.[1]).toEqual([userId, projectId, subject, tenantId, 'xprout-play-review'])
+    expect(eligibility?.[1]).toEqual([userId, projectId, subject, tenantId, 'xprout-play-review', 'password', 'store-admin'])
     const writes = db.query.mock.calls.filter(([sql]) => sql.includes('INSERT'))
     expect(writes).toHaveLength(1)
     expect(writes[0]?.[0]).toContain('INSERT INTO public.app_sessions')
@@ -157,6 +160,8 @@ function http() {
     verifyConfig: vi.fn(), allowRequest: vi.fn(async () => true), verify: vi.fn(), legacyOwner: vi.fn(), store,
     playReviewConfig: vi.fn(async () => ({ ...config, userId, tenantId, email, subject })),
     playReviewLogin: vi.fn(async () => ({ token, expiresAt: new Date(Date.now() + 8 * 3_600_000) })),
+    playReviewGuestConfig: vi.fn(async phone => phone === '+12025550132' ? { ...config, userId, email, subject } : null),
+    playReviewGuestLogin: vi.fn(async () => ({ token, expiresAt: new Date(Date.now() + 8 * 3_600_000) })),
   }
   const handle = createIdentityHttp(deps)
   function request(operation: string, body?: object, headers?: Record<string,string>) {
@@ -185,6 +190,20 @@ describe('reviewer HTTP exchange', () => {
     expect((await f.request('play-review-login', body, f.cookies)).status).toBe(403)
     expect(f.deps.verify).not.toHaveBeenCalled()
     expect(f.store.bind).not.toHaveBeenCalled()
+  })
+
+  it('keeps the guest SDK request same-origin and uses only its separate guarded exchange', async () => {
+    const f = http()
+    expect((await f.request('play-review-guest-config')).status).toBe(405)
+    expect((await f.request('play-review-guest-config', { phone: '+12025550133' })).status).toBe(404)
+    expect((await f.request('play-review-guest-config', { phone: '+12025550132' }, { origin: 'https://other.test' })).status).toBe(403)
+    expect(await (await f.request('play-review-guest-config', { phone: '+12025550132' })).json()).toEqual(f.config)
+    const body = { idToken: 'provider-signed-guest-phone', challenge: f.challenge }
+    expect((await f.request('play-review-guest-login', body)).status).toBe(403)
+    expect((await f.request('play-review-guest-login', body, f.cookies)).status).toBe(200)
+    expect(f.deps.playReviewGuestLogin).toHaveBeenCalledWith(body.idToken)
+    expect(f.deps.playReviewLogin).not.toHaveBeenCalled()
+    expect(f.deps.verify).not.toHaveBeenCalled()
   })
 
   it('rejects cross-origin, rate-limit, preview, extra fields and missing challenge before authenticating', async () => {

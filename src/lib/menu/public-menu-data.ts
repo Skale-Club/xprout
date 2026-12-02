@@ -62,7 +62,7 @@ export interface LoadPublicMenuOptions {
    * phone-verified session. Runs on every request, outside the cache; when it
    * says no, none of the menu's content is in the result.
    */
-  checkPrivateAccess?: () => Promise<boolean>
+  checkPrivateAccess?: (tenantId: string) => Promise<boolean>
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- rows come from an untyped service client, as in the pages */
@@ -333,8 +333,8 @@ export function withMenuPrices<T extends Pick<PublicMenuData, 'menu' | 'products
  * request, outside the shared cache, so a cache entry warmed by an authorised
  * visitor never unlocks the menu for the next one.
  */
-async function hasPhoneVerifiedSession(): Promise<boolean> {
-  return !!(await getVerifiedGuestPhone())
+async function hasPhoneVerifiedSession(tenantId: string): Promise<boolean> {
+  return !!(await getVerifiedGuestPhone(tenantId))
 }
 
 export async function loadPublicMenuData({
@@ -348,7 +348,7 @@ export async function loadPublicMenuData({
 
   const { tables, ...data } = base
   const isPrivate = data.menu?.is_private === true
-  const privateAccess = isPrivate ? await checkPrivateAccess() : false
+  const privateAccess = isPrivate ? await checkPrivateAccess(data.tenant.id) : false
   const visible = isPrivate && !privateAccess ? withoutPrivateContent(data) : data
   return {
     ...visible,

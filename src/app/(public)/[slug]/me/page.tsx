@@ -8,7 +8,7 @@ import { log } from '@/lib/observability/log'
 import PanelClient from './PanelClient'
 import type { Order, OrderItem } from '@/types/database'
 import { ownedAuthSelected } from '@/lib/auth/owned-principal'
-import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
+import { getOwnedCustomerForSlug } from '@/lib/auth/owned-customer-runtime'
 import { readOwnedCustomerPanel } from '@/lib/data/customer-panel-runtime'
 import { getOwnedPrincipal } from '@/lib/auth/owned-principal-runtime'
 
@@ -24,7 +24,7 @@ export default async function CustomerPanelPage({ params }: Props) {
   if (ownedAuthSelected()) {
     const principal = await getOwnedPrincipal()
     if (principal?.mustChangePassword) redirect('/identity?recovery=required')
-    const customer = await getOwnedCustomer()
+    const customer = await getOwnedCustomerForSlug(slug)
     if (!customer) redirect(`/auth/login?flow=customer&from=${encodeURIComponent(`/${slug}/me`)}`)
     const panel = await readOwnedCustomerPanel(customer,slug)
     if (!panel) notFound()

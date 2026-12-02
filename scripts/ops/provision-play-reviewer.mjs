@@ -30,7 +30,8 @@ export function readOptions(args) {
       requireCondition(!enableChat, 'Duplicate chat setting')
       enableChat = true
     } else {
-      const key = { '--tenant-id': 'tenantId', '--user-id': 'userId', '--project': 'projectId', '--subject': 'subject' }[arg]
+      const key = { '--tenant-id': 'tenantId', '--user-id': 'userId', '--project': 'projectId', '--subject': 'subject',
+        '--guest-user-id': 'guestUserId', '--guest-subject': 'guestSubject' }[arg]
       requireCondition(key && !values[key] && typeof args[index + 1] === 'string', 'Unknown or duplicate option')
       values[key] = args[++index]
     }
@@ -39,7 +40,15 @@ export function readOptions(args) {
   const tenantId = values.tenantId.toLowerCase(), userId = values.userId.toLowerCase()
   requireCondition(tenantId !== userId && typeof values.projectId === 'string' && PROJECT.test(values.projectId) &&
     values.projectId.startsWith('xprout-play-review-') && typeof values.subject === 'string' && SUBJECT.test(values.subject), 'Dedicated review project, provider UID and distinct local UUIDs are required')
-  return { mode, enableChat, ...values, tenantId, userId }
+  let guest = null
+  if (values.guestUserId || values.guestSubject) {
+    const guestUserId = values.guestUserId?.toLowerCase()
+    requireCondition(UUID.test(guestUserId) && ![userId, tenantId, fixtureId(tenantId, 'sample-staff')].includes(guestUserId) &&
+      typeof values.guestSubject === 'string' && SUBJECT.test(values.guestSubject) && values.guestSubject !== values.subject,
+      'The guest requires an independent user UUID and provider UID')
+    guest = { userId: guestUserId, subject: values.guestSubject }
+  }
+  return { mode, enableChat, tenantId, userId, projectId: values.projectId, subject: values.subject, guest }
 }
 
 function fixtureId(tenantId, label) {
@@ -87,6 +96,7 @@ const columns = {
   orders: 'id tenant_id customer_name customer_phone customer_id customer_phone_e164 status subtotal total currency order_type table_id table_name payment_intent_id notes created_at updated_at',
   order_items: 'id order_id product_id product_name quantity unit_price',
   app_tenant_effects: 'tenant_id',
+  chat_addon_settings: 'tenant_id enabled text_enabled audio_enabled audio_provider openrouter_model openrouter_api_key audio_api_key rate_limit_per_phone_per_day',
 }
 
 async function verifySchema(client) {
@@ -108,20 +118,23 @@ async function verifySchema(client) {
 }
 
 async function readFixture(client, options, fixture, planId) {
-  const { tenantId, userId, projectId, subject } = options
+  const { tenantId, userId, projectId, subject, guest } = options
+  const roles = new Map([[userId, 'store-admin'], [fixture.staffId, 'store-staff']])
+  if (guest) roles.set(guest.userId, 'customer')
+  const userIds = [...roles.keys()]
   const { rows: tenants } = await client.query(
     'SELECT id,slug,is_demo,is_active,published_at FROM public.tenants WHERE id=$1 OR slug=$2 LIMIT 2',
     [tenantId, SLUG])
   const { rows: profiles } = await client.query(
-    'SELECT id,role,tenant_id,phone,must_change_password FROM public.profiles WHERE tenant_id=$1 OR id=ANY($2::uuid[]) LIMIT 3',
-    [tenantId, [userId, fixture.staffId]])
+    'SELECT id,role,tenant_id,phone,must_change_password FROM public.profiles WHERE tenant_id=$1 OR id=ANY($2::uuid[]) LIMIT $3',
+    [tenantId, userIds, userIds.length + 1])
   const { rows: accounts } = await client.query('SELECT id,disabled_at FROM public.app_accounts WHERE id=ANY($1::uuid[])',
-    [[userId, fixture.staffId]])
+    [userIds])
   const { rows: bindings } = await client.query(
-    'SELECT project_id,subject,user_id,provider,binding_proof,disabled_at FROM public.app_identity_bindings WHERE project_id=$1 OR user_id=ANY($2::uuid[]) LIMIT 2',
-    [projectId, [userId, fixture.staffId]])
+    'SELECT project_id,subject,user_id,provider,binding_proof,disabled_at FROM public.app_identity_bindings WHERE project_id=$1 OR user_id=ANY($2::uuid[]) LIMIT $3',
+    [projectId, userIds, guest ? 3 : 2])
   const { rows: claims } = await client.query('SELECT 1 FROM public.identity_google_subject_claims WHERE account_id=ANY($1::uuid[]) LIMIT 1',
-    [[userId, fixture.staffId]])
+    [userIds])
   requireCondition(!claims.length, 'A reviewer fixture UUID already has a primary identity claim')
   if (!tenants.length) {
     requireCondition(!profiles.length && !accounts.length && !bindings.length, 'Review profile or identity collision')
@@ -130,14 +143,14 @@ async function readFixture(client, options, fixture, planId) {
   const tenant = tenants[0]
   requireCondition(tenants.length === 1 && tenant.id === tenantId && tenant.slug === SLUG &&
     tenant.is_demo && tenant.is_active && tenant.published_at === null, 'Review tenant collision or isolation changed')
-  requireCondition(profiles.length === 2 && profiles.every(profile => profile.tenant_id === tenantId &&
-    profile.must_change_password === false && profile.phone === null &&
-    ((profile.id === userId && profile.role === 'store-admin') || (profile.id === fixture.staffId && profile.role === 'store-staff'))) &&
-    accounts.length === 2 && accounts.every(account => account.disabled_at === null), 'Review role or profile membership changed')
-  const binding = bindings[0]
-  requireCondition(bindings.length === 1 && binding.project_id === projectId && binding.subject === subject &&
-    binding.user_id === userId && binding.provider === 'password' && binding.binding_proof === 'operator-recovery' &&
-    binding.disabled_at === null, 'Review identity binding collision or state changed')
+  requireCondition(profiles.length === roles.size && profiles.every(profile => profile.tenant_id === tenantId &&
+    profile.must_change_password === false && profile.phone === null && roles.get(profile.id) === profile.role) &&
+    accounts.length === roles.size && accounts.every(account => account.disabled_at === null), 'Review role or profile membership changed')
+  const matches = (uid, localId, provider) => bindings.some(binding =>
+    binding.project_id === projectId && binding.subject === uid && binding.user_id === localId &&
+    binding.provider === provider && binding.binding_proof === 'operator-recovery' && binding.disabled_at === null)
+  requireCondition(bindings.length === (guest ? 2 : 1) && matches(subject, userId, 'password') &&
+    (!guest || matches(guest.subject, guest.userId, 'phone')), 'Review identity binding collision or state changed')
   const { rows: [grant] } = await client.query(
     "SELECT EXISTS (SELECT FROM public.tenant_subscriptions WHERE tenant_id=$1 AND plan_id=$2 AND status='active' AND billing_cycle='monthly'" +
     " AND override_monthly_price=0 AND override_annual_price=0 AND override_transaction_fee_pct=0 AND stripe_customer_id IS NULL" +
@@ -146,6 +159,13 @@ async function readFixture(client, options, fixture, planId) {
     " NOT EXISTS (SELECT FROM public.app_tenant_effects WHERE tenant_id=$1) AS no_tenant_effects",
     [tenantId, planId, options.enableChat])
   requireCondition(grant?.complimentary && grant.no_stripe && grant.no_tenant_effects, 'Review billing, entitlement or integration isolation changed')
+  if (options.enableChat) {
+    const { rows: [chat] } = await client.query(
+      'SELECT enabled,text_enabled,audio_enabled,rate_limit_per_phone_per_day,openrouter_api_key IS NULL AND audio_api_key IS NULL AS no_keys ' +
+      'FROM public.chat_addon_settings WHERE tenant_id=$1', [tenantId])
+    requireCondition(chat?.enabled && chat.text_enabled && chat.audio_enabled && chat.no_keys &&
+      chat.rate_limit_per_phone_per_day === 20, 'Review chat settings or credential isolation changed')
+  }
   const { rows: [counts] } = await client.query(
     "SELECT (SELECT count(*)::int FROM public.menus WHERE tenant_id=$1 AND id=$2) AS menus," +
     " (SELECT count(*)::int FROM public.categories WHERE tenant_id=$1 AND menu_id=$2 AND id=ANY($3::uuid[])) AS categories," +
@@ -162,7 +182,7 @@ async function readFixture(client, options, fixture, planId) {
 }
 
 async function insertFixture(client, options, fixture, planId) {
-  const { tenantId, userId, projectId, subject, enableChat } = options
+  const { tenantId, userId, projectId, subject, enableChat, guest } = options
   await client.query("INSERT INTO public.tenants(id,slug,name,plan,is_active,is_demo,published_at) VALUES($1,$2,'Sample Restaurant',$3,true,true,NULL)",
     [tenantId, SLUG, PLAN])
   await client.query("INSERT INTO public.profiles(id,tenant_id,role,full_name,phone,must_change_password) VALUES " +
@@ -170,8 +190,19 @@ async function insertFixture(client, options, fixture, planId) {
   await client.query('INSERT INTO public.app_accounts(id) VALUES($1),($2)', [userId, fixture.staffId])
   await client.query("INSERT INTO public.app_identity_bindings(project_id,subject,user_id,provider,binding_proof) VALUES($1,$2,$3,'password','operator-recovery')",
     [projectId, subject, userId])
+  if (guest) {
+    await client.query("INSERT INTO public.profiles(id,tenant_id,role,full_name,phone,must_change_password) VALUES($1,$2,'customer','Sample Restaurant Guest',NULL,false)",
+      [guest.userId, tenantId])
+    await client.query('INSERT INTO public.app_accounts(id) VALUES($1)', [guest.userId])
+    await client.query("INSERT INTO public.app_identity_bindings(project_id,subject,user_id,provider,binding_proof) VALUES($1,$2,$3,'phone','operator-recovery')",
+      [projectId, guest.subject, guest.userId])
+  }
   await client.query("INSERT INTO public.tenant_subscriptions(tenant_id,plan_id,status,billing_cycle,override_monthly_price,override_annual_price,override_transaction_fee_pct,override_notes,chat_addon_override) " +
     "VALUES($1,$2,'active','monthly',0,0,0,'Complimentary Google Play review access',$3)", [tenantId, planId, enableChat])
+  if (enableChat) {
+    await client.query("INSERT INTO public.chat_addon_settings(tenant_id,enabled,text_enabled,audio_enabled,audio_provider,rate_limit_per_phone_per_day) " +
+      "VALUES($1,true,true,true,'whisper',20)", [tenantId])
+  }
   await client.query("INSERT INTO public.tenant_settings(tenant_id,country,currency,orders_enabled,direct_orders_enabled,table_management_enabled,dine_in_enabled,pickup_enabled,delivery_enabled,item_notes_enabled,whatsapp_orders_enabled,whatsapp) " +
     "VALUES($1,'US','USD',true,true,true,true,true,false,true,false,NULL)", [tenantId])
   await client.query("INSERT INTO public.menus(id,tenant_id,name,slug,description,language,supported_languages,purpose,is_active,is_default,is_private,position) " +
@@ -200,7 +231,7 @@ async function insertFixture(client, options, fixture, planId) {
 export async function provision(client, options) {
   const fixture = createFixture(options.tenantId)
   const receipt = { tenantId: options.tenantId, userId: options.userId, staffId: fixture.staffId, menuId: fixture.menuId,
-    slug: SLUG, plan: PLAN, chatEnabled: options.enableChat }
+    slug: SLUG, plan: PLAN, chatEnabled: options.enableChat, ...(options.guest ? { guestUserId: options.guest.userId } : {}) }
   if (options.mode === 'plan') return { ...receipt, status: 'planned', tables: fixture.tables.length, products: fixture.products.length, orders: fixture.orders.length }
   const apply = options.mode === 'apply'
   await client.query(apply ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')

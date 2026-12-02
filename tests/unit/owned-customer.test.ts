@@ -44,6 +44,29 @@ describe('current phone evidence and owned UUID', () => {
     } finally { vi.unstubAllEnvs() }
   })
 
+  it('returns the separately proven guest phone only for the pinned sample restaurant', async () => {
+    const tenantId = randomUUID(), projectId = 'xprout-play-review-fixture', guestPhone = '+12025550132'
+    const environment = {
+      OWNED_AUTH_ENABLED: 'true', GOOGLE_AUTH_ENABLED: 'true', PLAY_REVIEW_AUTH_ENABLED: 'true',
+      PLAY_REVIEW_AUTH_PROJECT_ID: projectId, PLAY_REVIEW_FIREBASE_PROJECT_NUMBER: '111111111111',
+      PLAY_REVIEW_FIREBASE_API_KEY: 'fictional-public-web-config', PLAY_REVIEW_AUTH_SUBJECT: 'fixture-owner',
+      PLAY_REVIEW_AUTH_EMAIL: 'reviewer@example.test', PLAY_REVIEW_AUTH_USER_ID: randomUUID(), PLAY_REVIEW_TENANT_ID: tenantId,
+      PLAY_REVIEW_GUEST_AUTH_USER_ID: uid, PLAY_REVIEW_GUEST_AUTH_SUBJECT: subject, PLAY_REVIEW_GUEST_AUTH_PHONE: guestPhone,
+    }
+    for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value)
+    try {
+      const guest = { ...actor, tenantId }
+      const query = vi.fn().mockResolvedValue({ rows: [{ ...session, project_id: projectId }] })
+      const metadata = vi.fn().mockResolvedValue({ disabled: false, validSince: 0, phoneE164: guestPhone })
+      await expect(readOwnedCustomer(guest, token, query, metadata)).resolves.toBeNull()
+      await expect(readOwnedCustomer(guest, token, query, metadata, randomUUID())).resolves.toBeNull()
+      expect(query).not.toHaveBeenCalled()
+      await expect(readOwnedCustomer(guest, token, query, metadata, tenantId)).resolves.toMatchObject({ phoneE164: guestPhone, reviewTenantId: tenantId })
+      metadata.mockResolvedValue({ disabled: false, validSince: 0, phoneE164: '+12025550133' })
+      await expect(readOwnedCustomer(guest, token, query, metadata, tenantId)).resolves.toBeNull()
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it('reads the current number on each request and never inherits the previous number', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [session] })
     const metadata = vi.fn().mockResolvedValueOnce({ disabled: false,validSince: 0,phoneE164: phone }).mockResolvedValueOnce({ disabled: false,validSince: 0,phoneE164: changed })

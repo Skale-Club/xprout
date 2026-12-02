@@ -11,12 +11,13 @@ import AdminSidebar from './AdminSidebar'
 import DashboardShell from './DashboardShell'
 import DemoBanner from '@/components/demo/DemoBanner'
 import { DELETION_PATH } from '@/lib/account-deletion/copy'
+import { isPlayReviewGuestUserId, PLAY_REVIEW_TENANT_SLUG } from '@/lib/auth/play-review-config'
 
 export default async function OwnedAdminLayout({ children }: { children: React.ReactNode }) {
   const principal = await getOwnedPrincipal()
   if (!principal) redirect('/auth/login')
   if (principal.mustChangePassword) redirect('/identity?recovery=required')
-  if (principal.role === 'customer') redirect('/')
+  if (principal.role === 'customer') redirect(isPlayReviewGuestUserId(principal.userId) ? `/${PLAY_REVIEW_TENANT_SLUG}` : '/')
   const cookieStore = await cookies()
   if (principal.role === 'superadmin' && !cookieStore.get('preview_tenant_id')?.value) redirect('/overview')
   const effective = await getEffectiveTenant()

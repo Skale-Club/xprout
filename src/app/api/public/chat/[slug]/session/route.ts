@@ -15,7 +15,7 @@ import { log } from '@/lib/observability/log'
 import { adminMenusOwned, AdminMenuError } from '@/lib/data/admin-menus'
 import { createOwnedPublicChatSession } from '@/lib/data/public-chat-session-runtime'
 import { chatErrorBody, PhoneVerificationError } from '@/lib/data/public-chat-errors'
-import { getVerifiedGuestPhone } from '@/lib/auth/verified-guest-phone'
+import { getVerifiedChatGuest, getVerifiedGuestPhone } from '@/lib/auth/verified-guest-phone'
 import { DEFAULT_MAX_MESSAGES_PER_CONVERSATION, isConversationReusable, normalizeConversationCap } from '@/lib/chat-limits'
 
 export const runtime = 'nodejs'
@@ -27,16 +27,18 @@ function validatePhone(phone: string): boolean {
 
 async function handlePOST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
-  const phone = await getVerifiedGuestPhone().catch(() => null)
-  if (!phone) return NextResponse.json(chatErrorBody(new PhoneVerificationError()), { status: 401 })
   if (adminMenusOwned()) {
+    const { phone, reviewTenantId } = await getVerifiedChatGuest(slug).catch(() => ({ phone: null, reviewTenantId: undefined }))
+    if (!phone) return NextResponse.json(chatErrorBody(new PhoneVerificationError()), { status: 401 })
     try {
-      return NextResponse.json(await createOwnedPublicChatSession(slug, phone))
+      return NextResponse.json(await createOwnedPublicChatSession(slug, phone, reviewTenantId))
     } catch (error) {
       if (!(error instanceof AdminMenuError)) log.error('chat.session_error', { err: error })
       return NextResponse.json(error instanceof AdminMenuError ? chatErrorBody(error) : { error: 'Failed to create conversation' }, { status: error instanceof AdminMenuError ? error.status : 503 })
     }
   }
+  const phone = await getVerifiedGuestPhone().catch(() => null)
+  if (!phone) return NextResponse.json(chatErrorBody(new PhoneVerificationError()), { status: 401 })
   if (!validatePhone(phone)) {
     return NextResponse.json({ error: 'Invalid phone number' }, { status: 400 })
   }

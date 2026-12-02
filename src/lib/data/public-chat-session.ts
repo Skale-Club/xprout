@@ -33,12 +33,13 @@ async function usedLast24h(query: AdminMenuQuery, tenantId: string, phoneHash: s
  * (`verifiedPhone`, E.164, read from the session by the route, never from the body);
  * phone digits never enter SQL.
  */
-export async function createPublicChatSession(query: AdminMenuQuery, slug: string, verifiedPhone: unknown, now = new Date()) {
+export async function createPublicChatSession(query: AdminMenuQuery, slug: string, verifiedPhone: unknown, now = new Date(), reviewTenantId?: string) {
   const digits = typeof verifiedPhone === 'string' ? verifiedPhone.replace(/\D/g, '') : ''
   if (digits.length < 8 || digits.length > 15) throw new AdminMenuError(400, 'Invalid phone number')
   if (!Number.isFinite(now.getTime())) throw new AdminMenuError(503, 'Chat information is unavailable')
   const tenant = unique((await query(`SELECT id FROM public.tenants WHERE slug=$1 AND is_active=true LIMIT 2 FOR SHARE`, [slug])).rows)
   if (!tenant || typeof tenant.id !== 'string') throw new AdminMenuError(404, 'Tenant not found')
+  if (reviewTenantId && tenant.id !== reviewTenantId) throw new AdminMenuError(403, 'Review access is limited to the sample restaurant.')
   const { status, rateLimit } = await readPublicChatAddon(query, tenant.id)
   if (!status.enabled) throw new AdminMenuError(403, 'Chat addon not enabled')
   const phoneHash = hashPhone(digits, tenant.id)

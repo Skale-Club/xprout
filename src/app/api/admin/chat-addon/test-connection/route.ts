@@ -1,3 +1,5 @@
+import { isPlayMode } from '@/lib/google-play/request-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 /**
  * Probes OpenRouter with a candidate API key + model.
  * Returns { ok: true } if the probe completes successfully.
@@ -14,6 +16,7 @@ async function handlePOST(request: Request) {
   if (!effective) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (effective.role === 'store-staff') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  if (isPlayReviewTenantId(effective.tenantId) || await isPlayMode()) return NextResponse.json({error:'Provider key probes are unavailable in this app'}, {status:403})
   const { api_key, model } = await request.json() as { api_key?: string; model?: string }
   if (!api_key || !model) return NextResponse.json({ error: 'api_key and model are required' }, { status: 400 })
 

@@ -25,6 +25,17 @@ test('planning requires dedicated independent pins and never accesses the databa
   ]) assert.throws(() => readOptions(input))
 })
 
+test('a guest binding has separate immutable pins and only public identifiers in the plan', async () => {
+  const guestUserId = 'bd3bca1c-f206-4ec7-be25-027c1697534d'
+  assert.throws(() => readOptions([...args, '--guest-user-id', guestUserId]))
+  assert.throws(() => readOptions([...args, '--guest-user-id', userId, '--guest-subject', 'sample-guest-uid']))
+  assert.throws(() => readOptions([...args, '--guest-user-id', guestUserId, '--guest-subject', identity[3]]))
+  const options = readOptions([...args, '--guest-user-id', guestUserId, '--guest-subject', 'sample-guest-uid'])
+  const receipt = await provision(undefined, options)
+  assert.equal(receipt.guestUserId, guestUserId)
+  assert.doesNotMatch(JSON.stringify(receipt), /sample-guest-uid/)
+})
+
 test('fixtures are deterministic, named as samples, and scoped to their generated table and menu IDs', () => {
   const fixture = createFixture(tenantId)
   assert.deepEqual(fixture, createFixture(tenantId))

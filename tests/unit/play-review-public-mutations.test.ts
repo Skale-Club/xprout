@@ -100,6 +100,17 @@ it('denies foreign scan and analytics writes and allows the same writes in the s
   expect(state.analytics).toHaveBeenCalledOnce()
 })
 
+it('confines the separate valid guest identity to the same pinned sample tenant', async () => {
+  const guestUser = '131fe8b9-d21c-4fda-bc91-99b771d8fe4a'
+  vi.stubEnv('PLAY_REVIEW_GUEST_AUTH_USER_ID', guestUser)
+  state.principal.mockResolvedValue({ userId: guestUser, tenantId: reviewTenant })
+  state.scan.mockResolvedValue({ ok: true })
+  expect((await scan(request({ tenant_id: otherTenant }))).status).toBe(403)
+  expect(state.scan).not.toHaveBeenCalled()
+  expect((await scan(request({ tenant_id: reviewTenant }))).status).toBe(200)
+  expect(state.scan).toHaveBeenCalledWith(reviewTenant)
+})
+
 it('never trusts cookie identity and lets anonymous or ordinary native shoppers record scans', async () => {
   state.scan.mockResolvedValue({ ok: true })
   expect((await scan(request({ tenant_id: otherTenant }, '__Host-xm_identity=' + reviewUser))).status).toBe(200)

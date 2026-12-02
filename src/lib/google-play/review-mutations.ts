@@ -5,7 +5,7 @@ import { isPlayReviewTenantId } from './review-policy'
 
 /** Check the native authority only for requests carrying a possible native session. */
 export async function playReviewMutationTenant(request: Request): Promise<string | null> {
-  if (!process.env.PLAY_REVIEW_AUTH_USER_ID) return null
+  if (!process.env.PLAY_REVIEW_AUTH_USER_ID && !process.env.PLAY_REVIEW_GUEST_AUTH_USER_ID) return null
   const cookie = request.headers.get('cookie')
   if (!ownedSessionToken(cookie, true) && !ownedSessionToken(cookie, false)) return null
   const principal = await getOwnedPrincipal()

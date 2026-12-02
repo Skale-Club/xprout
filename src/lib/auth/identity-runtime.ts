@@ -1,5 +1,5 @@
 import { createIdentityHttp } from './identity-http'
-import { verifyGoogleIdentity, verifyPlayReviewIdentity } from './google-identity'
+import { verifyGoogleIdentity, verifyPlayReviewGuestIdentity, verifyPlayReviewIdentity } from './google-identity'
 import { isPlayReviewUserId, readPlayReviewAuthConfig } from './play-review-config'
 import { identityLegacyProofConfig } from './identity-runtime-config'
 import { createLegacyOwnerReader } from './legacy-account-proof'
@@ -29,12 +29,25 @@ function runtime() {
       await verifyPublicProject({ ...review.web, projectNumber: review.projectNumber, origin: config.origin })
       return review.web
     },
+    playReviewGuestConfig: async phone => {
+      const review = readPlayReviewAuthConfig()
+      if (!review?.guest || phone !== review.guest.phone) return null
+      await verifyPublicProject({ ...review.web, projectNumber: review.projectNumber, origin: config.origin })
+      return review.web
+    },
     playReviewLogin: async token => {
       const review = ownedAuthSelected() && readPlayReviewAuthConfig()
       if (!review) return null
       let identity
       try { identity = await verifyPlayReviewIdentity(token, review) } catch { return null }
       return store.createPlayReviewSession(identity)
+    },
+    playReviewGuestLogin: async token => {
+      const review = readPlayReviewAuthConfig()
+      if (!review?.guest) return null
+      let identity
+      try { identity = await verifyPlayReviewGuestIdentity(token, { ...review.guest, projectId: review.projectId }) } catch { return null }
+      return store.createPlayReviewGuestSession(identity)
     },
     legacyOwner: async (token, signal) => {
       try {

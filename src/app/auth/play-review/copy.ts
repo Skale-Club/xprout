@@ -30,3 +30,42 @@ export const playReviewCopy = {
     back: 'Volver al inicio de sesión',
   },
 }
+
+export const playReviewGuestCopy = {
+  en: {
+    title: 'Google Play guest review sign-in',
+    description: 'Use the sample guest phone provided in Play Console to try the restaurant menu and assistant.',
+    phone: 'Review phone number with country code',
+    code: 'Review verification code',
+    codeHelp: 'Enter the reusable code provided in Play Console. The sample number does not receive a text message.',
+    pending: 'Please wait…',
+    next: 'Continue',
+    submit: 'Open sample menu',
+    restart: 'Start again',
+    failed: 'Verification could not be completed. Check your Play Console instructions and try again.',
+  },
+  pt: {
+    title: 'Acesso de cliente para revisão no Google Play',
+    description: 'Use o telefone de cliente de demonstração fornecido no Play Console para testar o cardápio e o assistente.',
+    phone: 'Telefone de revisão com código do país',
+    code: 'Código de verificação para revisão',
+    codeHelp: 'Digite o código reutilizável fornecido no Play Console. O número de demonstração não recebe SMS.',
+    pending: 'Aguarde…',
+    next: 'Continuar',
+    submit: 'Abrir cardápio de demonstração',
+    restart: 'Começar de novo',
+    failed: 'Não foi possível concluir a verificação. Confira as instruções no Play Console e tente novamente.',
+  },
+  es: {
+    title: 'Acceso de cliente para revisión en Google Play',
+    description: 'Usa el teléfono de cliente de prueba indicado en Play Console para probar el menú y el asistente.',
+    phone: 'Teléfono de revisión con código de país',
+    code: 'Código de verificación de revisión',
+    codeHelp: 'Introduce el código reutilizable de Play Console. El número de prueba no recibe mensajes SMS.',
+    pending: 'Espera un momento…',
+    next: 'Continuar',
+    submit: 'Abrir menú de prueba',
+    restart: 'Empezar de nuevo',
+    failed: 'No se pudo completar la verificación. Revisa las instrucciones de Play Console e inténtalo de nuevo.',
+  },
+}

@@ -9,7 +9,7 @@ vi.mock('@/lib/data/public-chat-turns-runtime', () => ({ readOwnedPublicChatTurn
 vi.mock('@/lib/ai/access', () => ({ resolveAiAccess: state.access, runAi: state.run }))
 vi.mock('@/lib/ai/openrouter', () => ({ openRouterModel: state.model, transcribeWithOpenRouter: state.transcribe, transcriptionModelId: () => 'test/transcription', OpenRouterError: class extends Error {} }))
 vi.mock('@/lib/chat-agent', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/chat-agent')>(), runChatAgent: state.agent }))
-vi.mock('@/lib/auth/verified-guest-phone', () => ({ getVerifiedGuestPhone: state.phone }))
+vi.mock('@/lib/auth/verified-guest-phone', () => ({ getVerifiedChatGuest: state.phone }))
 vi.mock('@/lib/rate-limit', () => ({ rateLimit: state.rate }))
 vi.mock('@/lib/observability/log', () => ({ log: { error: vi.fn() } }))
 import { handleOwnedChatAudio, handleOwnedChatMessage } from '@/lib/chat-native'
@@ -17,7 +17,7 @@ const tenantId = randomUUID(), conversationId = randomUUID()
 const context = () => ({ tenant: { id: tenantId, name: 'Restaurant' }, conversation: { id: conversationId, phone_hash: 'hash-of-the-verified-phone' }, configuration: { text_enabled: true, audio_enabled: true, audio_provider: 'whisper', openrouter_model: 'test/model' }, limit: 20, used: 3,
   settingsRow: { currency: 'USD', country: 'US' }, capabilities: resolveTenantCapabilities([], null), canAddToCart: false, catalog: null, history: [{ role: 'assistant', content: 'Previous answer' }, { role: 'user', content: 'Previous question' }], locations: [], zones: [], onlinePayment: false })
 beforeEach(() => {
-  state.phone.mockResolvedValue('+12025550101'); state.rate.mockResolvedValue({ ok: true })
+  state.phone.mockResolvedValue({ phone: '+12025550101' }); state.rate.mockResolvedValue({ ok: true })
   vi.stubEnv('CHAT_ADDON_ENCRYPTION_KEY', randomBytes(32).toString('hex'))
   state.read.mockResolvedValue(context()); state.audio.mockResolvedValue(context()); state.save.mockResolvedValue({ remaining_today: 16 })
   state.access.mockResolvedValue({ primary: { apiKey: randomUUID() }, fetchFor: () => vi.fn(), settle: async () => {} })
@@ -64,11 +64,20 @@ it('audio native admission failure consumes no transcription provider call', asy
 })
 it('passes the verified phone to every admission and rate-limits per phone hash', async () => {
   await handleOwnedChatMessage('restaurant', conversationId, 'Question', { menu_id: 'requested' })
-  expect(state.read).toHaveBeenCalledWith('restaurant', conversationId, '+12025550101', 'requested')
+  expect(state.read).toHaveBeenCalledWith('restaurant', conversationId, '+12025550101', 'requested', undefined)
   expect(state.rate).toHaveBeenCalledWith('chat-message-phone', 'hash-of-the-verified-phone', 6, '1 m')
   await handleOwnedChatAudio('restaurant', conversationId, new Blob(['unit audio']))
-  expect(state.audio).toHaveBeenCalledWith('restaurant', conversationId, '+12025550101')
+  expect(state.audio).toHaveBeenCalledWith('restaurant', conversationId, '+12025550101', undefined)
 })
+it('passes the guest reviewer scope to message, history persistence, and audio admission', async () => {
+  state.phone.mockResolvedValue({ phone: '+12025550101', reviewTenantId: tenantId })
+  expect((await handleOwnedChatMessage('restaurant', conversationId, 'Question', {})).status).toBe(200)
+  expect(state.read).toHaveBeenCalledWith('restaurant', conversationId, '+12025550101', null, tenantId)
+  expect(state.save).toHaveBeenCalledWith(expect.objectContaining({ reviewTenantId: tenantId }))
+  expect((await handleOwnedChatAudio('restaurant', conversationId, new Blob(['unit audio']))).status).toBe(200)
+  expect(state.audio).toHaveBeenCalledWith('restaurant', conversationId, '+12025550101', tenantId)
+})
+
 it('answers 429 before any provider work when the phone sends too fast', async () => {
   state.rate.mockResolvedValue({ ok: false })
   expect((await handleOwnedChatMessage('restaurant', conversationId, 'Question', {})).status).toBe(429)

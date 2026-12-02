@@ -10,8 +10,9 @@ export const dynamic = 'force-dynamic'
 export const metadata: Metadata = { robots: { index: false, follow: false } }
 
 export default async function PlayReviewPage() {
-  if (!ownedAuthSelected() || !readPlayReviewAuthConfig()) notFound()
+  const review = readPlayReviewAuthConfig()
+  if (!ownedAuthSelected() || !review) notFound()
   const { origin } = identityRuntimeConfig()
   if ((await headers()).get('host')?.toLowerCase() !== new URL(origin).host.toLowerCase()) notFound()
-  return <PlayReviewForm />
+  return <PlayReviewForm guestAvailable={Boolean(review.guest)} />
 }

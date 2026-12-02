@@ -80,7 +80,10 @@ export async function readOwnedPrincipal(token: string | null,
   const principal = await repository.profile(session.userId, session.authenticatedAt)
   if (isPlayReviewUserId(session.userId)) {
     const review = readPlayReviewAuthConfig()
-    if (!review || principal?.role !== 'store-admin' || principal.tenantId !== review.tenantId ||
+    const guest = review?.guest?.userId === session.userId
+    const expectedUser = guest ? review?.guest?.userId : review?.userId
+    if (!review || expectedUser !== session.userId || principal?.role !== (guest ? 'customer' : 'store-admin') ||
+      principal.tenantId !== review.tenantId ||
       principal.mustChangePassword || principal.tenant?.slug !== PLAY_REVIEW_TENANT_SLUG || !principal.tenant.is_active) return null
   }
   return principal

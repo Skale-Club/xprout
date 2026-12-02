@@ -6,7 +6,7 @@ import { AdminMenuError } from '@/lib/data/admin-menus'
 
 const tenantId = randomUUID(), conversationId = randomUUID(), phone = '+1 (202) 555-0101'
 const state = vi.hoisted(() => ({ source: vi.fn(), owned: vi.fn(), phone: vi.fn() }))
-vi.mock('@/lib/auth/verified-guest-phone', () => ({ getVerifiedGuestPhone: state.phone }))
+vi.mock('@/lib/auth/verified-guest-phone', () => ({ getVerifiedGuestPhone: state.phone, getVerifiedChatGuest: async () => ({ phone: await state.phone() }) }))
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: state.source }))
 vi.mock('@/lib/data/public-chat-session-runtime', () => ({ createOwnedPublicChatSession: state.owned }))
 vi.mock('@/lib/observability/with-api', () => ({ withApi: (_: string, handler: unknown) => handler }))
@@ -68,7 +68,7 @@ it('refuses without a verified phone (401 phone_verification_required), natively
 })
 it('selects native conversation creation without constructing a source Auth/data client', async () => {
   state.phone.mockResolvedValue(phone); vi.stubEnv('OWNED_ADMIN_MENUS_ENABLED', 'true'); state.owned.mockResolvedValue({ conversation_id: conversationId, rate_limit: 20, messages_today: 0 })
-  expect((await POST(request(), context())).status).toBe(200); expect(state.owned).toHaveBeenCalledWith('restaurant', phone); expect(state.source).not.toHaveBeenCalled()
+  expect((await POST(request(), context())).status).toBe(200); expect(state.owned).toHaveBeenCalledWith('restaurant', phone, undefined); expect(state.source).not.toHaveBeenCalled()
 })
 it('native deny/unavailable responses never switch back to source', async () => {
   state.phone.mockResolvedValue(phone)

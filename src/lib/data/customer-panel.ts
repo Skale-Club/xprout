@@ -25,6 +25,7 @@ export class CustomerPanelRepository {
     const tenant = result.rows[0]?.row as CustomerPanelTenant | undefined
     if (!tenant) return null
     if (!UUID.test(tenant.id)) throw new OrderDataError(503,'Restaurant data is unavailable')
+    if (customer.reviewTenantId && tenant.id !== customer.reviewTenantId) throw new OrderDataError(403, 'Review access is limited to the sample restaurant.')
     let linkingUnavailable = false
     if (customer.phoneE164) {
       if (!/^\+[1-9]\d{7,14}$/.test(customer.phoneE164)) throw new OrderDataError(403,'Verified phone required')

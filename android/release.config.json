@@ -10,7 +10,9 @@
     "upload": [
       "9F:C7:41:6C:46:B3:6D:08:72:F3:B1:50:C4:53:84:51:BB:84:01:02:5A:19:00:4A:88:76:A2:EC:11:2D:47:2A"
     ],
-    "playAppSigning": []
+    "playAppSigning": [
+      "3F:69:13:28:7D:0F:79:8D:94:22:39:BB:F4:CF:07:D4:38:84:9D:9C:A3:9E:1D:5F:9F:89:D5:D4:BB:46:1C:25"
+    ]
   },
   "startPath": "/dashboard?source=twa"
 }

@@ -62,6 +62,22 @@ export type VerifiedPlayReviewIdentity = {
   authenticatedAt: number
 }
 
+export type VerifiedPlayReviewGuestIdentity = Pick<VerifiedGoogleIdentity, 'projectId' | 'subject' | 'authenticatedAt'> & {
+  provider: 'phone'
+  phone: string
+}
+
+export async function verifyPlayReviewGuestIdentity(
+  token: string,
+  pins: Pick<VerifiedPlayReviewGuestIdentity, 'projectId' | 'subject' | 'phone'>,
+  options: Omit<VerifyOptions, 'recent'> = {},
+): Promise<VerifiedPlayReviewGuestIdentity> {
+  const { payload, subject, firebase, authenticatedAt } = await verifiedFirebaseClaims(token, pins.projectId, { ...options, recent: true })
+  if (payload.aud !== pins.projectId || subject !== pins.subject ||
+    firebase?.sign_in_provider !== 'phone' || payload.phone_number !== pins.phone) throw new Error('Guest reviewer sign-in could not be confirmed')
+  return { projectId: pins.projectId, subject, provider: 'phone', phone: pins.phone, authenticatedAt }
+}
+
 export async function verifyPlayReviewIdentity(
   token: string,
   pins: Pick<VerifiedPlayReviewIdentity, 'projectId' | 'subject' | 'email'>,

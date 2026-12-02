@@ -6,9 +6,9 @@ import PlatformSignature from '@/components/branding/PlatformSignature'
 import { usePublicLocale } from '@/components/marketing/PublicLocale'
 import { completePlayReviewLogin } from '@/lib/auth/browser-owned-login'
 import { fetchPlayReviewProof } from '@/lib/auth/play-review-browser'
-import { playReviewCopy } from './copy'
+import { playReviewCopy, playReviewGuestCopy } from './copy'
 
-export default function PlayReviewForm() {
+export default function PlayReviewForm({ guestAvailable = false }: { guestAvailable?: boolean }) {
   const { locale, href } = usePublicLocale()
   const copy = playReviewCopy[locale]
   const submitted = useRef(false)
@@ -56,6 +56,9 @@ export default function PlayReviewForm() {
           {pending ? copy.pending : copy.submit}
         </button>
       </form>
+      {guestAvailable && <Link href={href('/auth/play-review/guest')} className="mt-6 block text-sm font-semibold text-zinc-300 underline underline-offset-4">
+        {playReviewGuestCopy[locale].title}
+      </Link>}
       <Link href={href('/auth/login')} className="mt-6 inline-block text-sm font-semibold text-zinc-300 underline underline-offset-4">{copy.back}</Link>
     </section>
   </main>

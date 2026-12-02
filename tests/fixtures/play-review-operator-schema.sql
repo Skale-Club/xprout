@@ -16,14 +16,16 @@ CREATE TABLE public.identity_google_subject_claims (
   google_sub text PRIMARY KEY, account_id uuid NOT NULL REFERENCES public.app_accounts(id)
 );
 CREATE TABLE public.plans (
-  id uuid PRIMARY KEY, slug text NOT NULL UNIQUE, is_active boolean NOT NULL DEFAULT true, features jsonb NOT NULL
+  id uuid PRIMARY KEY, slug text NOT NULL UNIQUE, is_active boolean NOT NULL DEFAULT true, features jsonb NOT NULL,
+  chat_addon_available boolean NOT NULL DEFAULT false
 );
 CREATE TABLE public.tenant_subscriptions (
   tenant_id uuid PRIMARY KEY REFERENCES public.tenants(id), plan_id uuid NOT NULL REFERENCES public.plans(id),
   status text NOT NULL CHECK (status IN ('active','cancelled','trial','past_due')),
   billing_cycle text NOT NULL CHECK (billing_cycle IN ('monthly','annual')),
   override_monthly_price numeric(10,2), override_annual_price numeric(10,2), override_transaction_fee_pct numeric(5,4),
-  override_notes text, stripe_customer_id text, stripe_subscription_id text, chat_addon_override boolean
+  override_notes text, stripe_customer_id text, stripe_subscription_id text, chat_addon_override boolean,
+  chat_addon_active boolean NOT NULL DEFAULT false
 );
 CREATE TABLE public.stripe_connections (tenant_id uuid PRIMARY KEY REFERENCES public.tenants(id));
 CREATE TABLE public.tenant_settings (
@@ -64,3 +66,21 @@ CREATE TABLE public.order_items (
   product_id uuid NOT NULL, product_name text NOT NULL, quantity int NOT NULL, unit_price numeric(10,2) NOT NULL
 );
 CREATE TABLE public.app_tenant_effects (tenant_id uuid NOT NULL REFERENCES public.tenants(id));
+CREATE TABLE public.chat_addon_settings (
+  tenant_id uuid PRIMARY KEY REFERENCES public.tenants(id),
+  enabled boolean NOT NULL DEFAULT false, text_enabled boolean NOT NULL DEFAULT true,
+  audio_enabled boolean NOT NULL DEFAULT false, audio_provider text CHECK (audio_provider IN ('whisper','deepgram')),
+  openrouter_model text, openrouter_api_key text, audio_api_key text, rate_limit_per_phone_per_day int NOT NULL DEFAULT 30
+);
+CREATE TABLE public.chat_blocked_phones (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL REFERENCES public.tenants(id), phone_hash text NOT NULL
+);
+CREATE TABLE public.chat_conversations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL REFERENCES public.tenants(id), phone_hash text NOT NULL,
+  started_at timestamptz NOT NULL DEFAULT now(), last_message_at timestamptz NOT NULL DEFAULT now(),
+  message_count int NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'active'
+);
+CREATE TABLE public.chat_messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), conversation_id uuid NOT NULL REFERENCES public.chat_conversations(id),
+  role text NOT NULL, content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), tokens_used int
+);

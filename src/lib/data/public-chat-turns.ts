@@ -33,10 +33,11 @@ type ChatConfiguration = { openrouter_model: string | null; rate_limit_per_phone
  * `guestPhone` is the E.164 phone the guest signed in with (SMS-verified); it must hash to the
  * conversation's phone_hash, so a leaked conversation id is useless without the matching sign-in.
  */
-async function admission(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null, audio = false, lock = false) {
+async function admission(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null, audio = false, lock = false, reviewTenantId?: string) {
   if (!UUID.test(conversationId)) throw new AdminMenuError(400, 'Invalid conversation')
   const tenant = one(await rows<{ id: string; name: string }>(query, `SELECT id,name FROM public.tenants WHERE slug=$1 AND is_active=true LIMIT 2${lock ? ' FOR SHARE' : ''}`, [slug], 1))
   if (!tenant) throw new AdminMenuError(404, 'Tenant not found')
+  if (reviewTenantId && tenant.id !== reviewTenantId) throw new AdminMenuError(403, 'Review access is limited to the sample restaurant.')
   const addon = await readPublicChatAddon(query, tenant.id)
   if (!addon.status.enabled) throw new AdminMenuError(403, 'Chat addon not enabled')
   // Moderation/session creation use this same phone lock before row locks.
@@ -99,8 +100,8 @@ export async function readPublicChatCatalog(query: AdminMenuQuery, tenantId: str
     products: products.map(product => ({ ...product, price: Number(product.price), original_price: product.original_price === null ? null : Number(product.original_price), tags: product.tags ?? null, groups: groups.get(product.id) ?? [], ingredients: ingredients.get(product.id) ?? [] })) }
 }
 
-export async function readPublicChatTurn(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null, requestedMenu?: string | null, now = new Date()) {
-  const admitted = await admission(query, slug, conversationId, guestPhone)
+export async function readPublicChatTurn(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null, requestedMenu?: string | null, now = new Date(), reviewTenantId?: string) {
+  const admitted = await admission(query, slug, conversationId, guestPhone, false, false, reviewTenantId)
   const { tenant, conversation } = admitted
   if (isConversationIdle(conversation.started_at, conversation.last_message_at, now)) throw new ConversationExpiredError()
   if (conversationCapReached(userMessagesFromCount(conversation.message_count), admitted.conversationCap)) throw new ConversationLimitError(admitted.conversationCap)
@@ -122,21 +123,21 @@ export async function readPublicChatTurn(query: AdminMenuQuery, slug: string, co
   return { ...admitted, settingsRow, capabilities, canAddToCart, used, catalog, history, locations, zones, onlinePayment: connections.length === 1 }
 }
 /** Last HISTORY_LIMIT turns for the widget (newest first); same admission as a message, no key or catalog reads. */
-export async function readPublicChatHistory(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null) {
-  const { tenant, conversation, configuration } = await admission(query, slug, conversationId, guestPhone)
+export async function readPublicChatHistory(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null, reviewTenantId?: string) {
+  const { tenant, conversation, configuration } = await admission(query, slug, conversationId, guestPhone, false, false, reviewTenantId)
   // A shared tablet: nothing from an earlier session is ever handed back.
   if (!switchOn(configuration.history_enabled)) return []
   return rows<{ id: string; role: string; content: string }>(query, `SELECT m.id,m.role,m.content FROM public.chat_messages m JOIN public.chat_conversations c ON c.id=m.conversation_id WHERE m.conversation_id=$1 AND c.tenant_id=$2 ORDER BY m.created_at DESC LIMIT ${HISTORY_LIMIT}`, [conversation.id, tenant.id], HISTORY_LIMIT)
 }
-export async function readPublicChatAudio(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null) {
-  const result = await admission(query, slug, conversationId, guestPhone, true)
+export async function readPublicChatAudio(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null, reviewTenantId?: string) {
+  const result = await admission(query, slug, conversationId, guestPhone, true, false, reviewTenantId)
   if (!result.configuration.audio_enabled) throw new AdminMenuError(503, 'Audio not configured')
   return result
 }
 
 /** Recheck current controls after provider work; insert both turns/counter atomically. */
-export async function savePublicChatTurn(query: AdminMenuQuery, input: { slug: string; tenantId: string; conversationId: string; guestPhone: string | null; user: string; assistant: string; tokens: number | null; voiceVerified: boolean }, now = new Date()) {
-  const current = await admission(query, input.slug, input.conversationId, input.guestPhone, false, true)
+export async function savePublicChatTurn(query: AdminMenuQuery, input: { slug: string; tenantId: string; conversationId: string; guestPhone: string | null; reviewTenantId?: string; user: string; assistant: string; tokens: number | null; voiceVerified: boolean }, now = new Date()) {
+  const current = await admission(query, input.slug, input.conversationId, input.guestPhone, false, true, input.reviewTenantId)
   // Rechecked under the lock: two turns racing must not both pass the cap.
   if (conversationCapReached(userMessagesFromCount(current.conversation.message_count), current.conversationCap)) throw new ConversationLimitError(current.conversationCap)
   if (current.tenant.id !== input.tenantId) throw new AdminMenuError(400, 'Invalid conversation')

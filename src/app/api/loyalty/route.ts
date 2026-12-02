@@ -25,7 +25,7 @@ async function handleGET(request: Request) {
   if (!parsed.success) return json({ error: 'Invalid request' }, 400)
   const off = { enabled: false, signed_in: false, balance: 0, reward_points: LOYALTY_NOT_READY.rewardPoints, reward_cents: LOYALTY_NOT_READY.rewardCents }
   if (!ordersDataOwned() || !ownedAuthSelected()) return json(off)
-  const customer = await getOwnedCustomer()
+  const customer = await getOwnedCustomer(parsed.data)
   const state = await withOwnedOrders(parsed.data, false, async owned => {
     const tenant = (await owned.tenantSettings()).data
     if (!tenant?.is_active || !tenant.tenant_settings?.orders_enabled) return null

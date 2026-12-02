@@ -52,13 +52,13 @@ export function legacyStaffCaller(params: { supabase: SupabaseClient; tenantId: 
 }
 
 /** Owned path: reuses the public waiter-call transaction (tenant by slug, table by tenant, plan rechecked). */
-export function ownedStaffCaller(params: { slug: string; tableId: unknown; conversationId: string }) {
+export function ownedStaffCaller(params: { slug: string; tableId: unknown; conversationId: string; reviewTenantId?: string }) {
   return async (reason: StaffCallReason): Promise<StaffCallOutcome> => {
     const tableId = parseTableParam(params.tableId)
     if (!tableId) return { ok: false, reason: 'unavailable' }
     if (await limited(params.conversationId)) return { ok: false, reason: 'limited' }
     try {
-      await createOwnedPublicWaiterCall(params.slug, tableId, reason)
+      await createOwnedPublicWaiterCall(params.slug, tableId, reason, params.reviewTenantId)
       return { ok: true }
     } catch (error) {
       log.error('chat.staff_call_failed', { err: error })

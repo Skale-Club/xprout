@@ -2,9 +2,9 @@ import Link from 'next/link'
 import { publicHref, publicLocale } from '@/lib/marketing/public-locale'
 
 const words = {
-  en: { agreement: 'By signing in or creating an account, you agree to the', terms: 'Xprout Terms of Service', read: 'Read the', privacy: 'Privacy Policy' },
-  pt: { agreement: 'Ao entrar ou criar uma conta, você aceita os', terms: 'Termos de Serviço do Xprout', read: 'Leia a', privacy: 'Política de Privacidade' },
-  es: { agreement: 'Al iniciar sesión o crear una cuenta, aceptas los', terms: 'Términos del Servicio de Xprout', read: 'Consulta la', privacy: 'Política de Privacidad' },
+  en: { agreement: 'By signing in or creating an account, you agree to the', terms: 'Terms of Service', read: 'Read the', privacy: 'Privacy Policy' },
+  pt: { agreement: 'Ao entrar ou criar uma conta, você aceita os', terms: 'Termos de Serviço', read: 'Leia a', privacy: 'Política de Privacidade' },
+  es: { agreement: 'Al iniciar sesión o crear una cuenta, aceptas los', terms: 'Términos del Servicio', read: 'Consulta la', privacy: 'Política de Privacidad' },
 }
 
 export default function SignInTerms({ language, className }: { language: string; className: string }) {
