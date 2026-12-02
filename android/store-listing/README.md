@@ -4,7 +4,7 @@
 
 [English (United States)](en-US.json), [Portuguese (Brazil)](pt-BR.json) and [Spanish (Latin America)](es-419.json) describe the merchant Android experience. Xprout is free to install for existing restaurant accounts. Some restaurant features require an active plan. The Android listing directs people to sign in through the app. Restaurant order and payment options vary by restaurant.
 
-[Metadata](metadata.json) includes the package, Business category proposal, contact, privacy policy and deletion URL. Confirm the support mailbox receives requests before submission. The [Data safety draft](data-safety.md) documents source evidence for the Console questions.
+[Metadata](metadata.json) includes the package, Business category, contact, privacy policy and deletion URL. The support mailbox passed a delivery check. The [Data safety draft](data-safety.md) documents source evidence for the Console questions.
 
 ## Graphics
 
@@ -21,4 +21,4 @@ Run `node --test android/store-listing/listing.test.mjs` to validate the copy, d
 
 ## Phone screenshots
 
-Capture the released merchant experience with the fictional review restaurant. Show Dashboard, menu editing or QR sharing, and Orders or kitchen display when available. Capture at least two phone screenshots for the listing. Four portraits at 1080 × 1920 meet the recommended resolution for phone promotions. Use actual app screens and omit real contacts, payment details, IDs and credentials. The screenshot inventory is empty until capture and review. [Google Play screenshot requirements](https://support.google.com/googleplay/android-developer/answer/9866151?rd=1)
+The six phone screenshots in [metadata.json](metadata.json) show the live browser experience at phone size using the fictional review restaurant. They cover the dashboard, product catalog, kitchen order queue, waiter tables, guest menu, and menu assistant. Each original is a JPEG within the 100 KiB budget. The captures are 422 × 750 or 432 × 768 and meet Play's baseline size limits. They are below the 1080 × 1920 recommendation for large-format promotions. The [release evidence](../../docs/evidence/google-play-preparation-2026-12-01/release-status.md) records the exact dimensions and file hashes. [Google Play screenshot requirements](https://support.google.com/googleplay/android-developer/answer/9866151?hl=en)

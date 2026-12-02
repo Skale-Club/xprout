@@ -15,5 +15,12 @@
   "supportEmail": "support@xprout.app",
   "icon": "store-icon.png",
   "featureGraphic": "feature-graphic.png",
-  "phoneScreenshots": []
+  "phoneScreenshots": [
+    "screenshots/xprout-phone-01-dashboard.jpg",
+    "screenshots/xprout-phone-02-products.jpg",
+    "screenshots/xprout-phone-03-orders.jpg",
+    "screenshots/xprout-phone-04-tables.jpg",
+    "screenshots/xprout-phone-05-menu.jpg",
+    "screenshots/xprout-phone-06-assistant.jpg"
+  ]
 }
