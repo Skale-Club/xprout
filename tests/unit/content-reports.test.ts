@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   principal: vi.fn(),
   query: vi.fn(),
 }))
-vi.mock('@/lib/auth/verified-guest-phone', () => ({ getVerifiedGuestPhone: state.readPhone }))
+vi.mock('@/lib/auth/verified-guest-phone', () => ({ getVerifiedChatGuest: state.readPhone }))
 vi.mock('@/lib/auth/owned-principal-runtime', () => ({ getOwnedPrincipal: state.principal }))
 vi.mock('@/lib/auth/identity-services', () => ({ getIdentityServices: () => ({ config: { origin: 'https://xprout.app' } }) }))
 vi.mock('@/lib/rate-limit', () => ({ rateLimit: state.rate, getClientIp: () => '203.0.113.7' }))
@@ -32,7 +32,7 @@ function post(payload: unknown, origin = 'https://xprout.app') {
 
 beforeEach(() => {
   vi.stubEnv('OWNED_AUTH_ENABLED', 'true')
-  state.readPhone.mockReset().mockResolvedValue(null)
+  state.readPhone.mockReset().mockResolvedValue({ phone: null })
   state.rate.mockReset().mockResolvedValue({ ok: true })
   state.query.mockReset().mockResolvedValue({ rows: [{ ok: true }] })
   state.principal.mockReset().mockResolvedValue({ userId: actor, role: 'customer', mustChangePassword: false })
@@ -60,8 +60,9 @@ it('derives assistant report phone proof from the browser instead of the client 
   const data = { kind: 'assistant', tenantSlug: 'an-example', target: reference, reason: 'misleading' }
   expect((await submitContentReport(post(data))).status).toBe(401)
   expect(state.query).not.toHaveBeenCalled()
-  state.readPhone.mockResolvedValueOnce('+12025550101')
+  state.readPhone.mockResolvedValueOnce({ phone: '+12025550101' })
   expect((await submitContentReport(post(data))).status).toBe(202)
+  expect(state.readPhone).toHaveBeenLastCalledWith('an-example')
   expect(state.query).toHaveBeenCalledWith('SELECT public.content_report_submit($1,$2,$3,$4,$5) AS ok',
     ['an-example','assistant',reference,'misleading','12025550101'])
 })

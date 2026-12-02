@@ -17,10 +17,16 @@ export const getOwnedCustomer = cache(async (targetTenantId?: string) => {
   } catch { throw new OwnedAuthenticationUnavailable() }
 })
 
-export async function getOwnedCustomerForSlug(slug: string) {
+export async function resolveOwnedCustomerForSlug(slug: string) {
   const principal = await getOwnedPrincipal()
-  if (!principal || !isPlayReviewGuestUserId(principal.userId)) return getOwnedCustomer()
-  if (principal.tenant?.slug !== slug || !principal.tenantId) return null
-  // Callers also compare the resolved restaurant UUID before performing effects.
-  return getOwnedCustomer(principal.tenantId)
+  if (!principal || !isPlayReviewGuestUserId(principal.userId)) {
+    return { customer: await getOwnedCustomer(), outOfScope: false }
+  }
+  if (principal.tenant?.slug !== slug || !principal.tenantId) return { customer: null, outOfScope: true }
+  // The phone proof also verifies the reviewer's configured restaurant UUID.
+  return { customer: await getOwnedCustomer(principal.tenantId), outOfScope: false }
+}
+
+export async function getOwnedCustomerForSlug(slug: string) {
+  return (await resolveOwnedCustomerForSlug(slug)).customer
 }

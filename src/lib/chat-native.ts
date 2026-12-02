@@ -29,7 +29,7 @@ function rejected(error: unknown) {
 export async function handleOwnedChatMessage(slug: string, conversationId: string, userMessage: string, body: PublicChatBody | null, stream = false) {
   try {
     // Only the signed-in guest whose verified phone owns the conversation may use it.
-    const { phone: guestPhone, reviewTenantId } = await getVerifiedChatGuest(slug).catch(() => ({ phone: null, reviewTenantId: undefined }))
+    const { phone: guestPhone, reviewTenantId } = await getVerifiedChatGuest(slug)
     const context = await readOwnedPublicChatTurn(slug, conversationId, guestPhone, typeof body?.menu_id === 'string' ? body.menu_id : null, reviewTenantId)
     const phoneRate = await rateLimit('chat-message-phone', context.conversation.phone_hash, CHAT_PHONE_RATE.max, CHAT_PHONE_RATE.window)
     if (!phoneRate.ok) throw new AdminMenuError(429, 'Too many requests. Please slow down.')
@@ -79,7 +79,7 @@ export async function handleOwnedChatMessage(slug: string, conversationId: strin
 
 export async function handleOwnedChatAudio(slug: string, conversationId: string, audio: Blob) {
   try {
-    const { phone, reviewTenantId } = await getVerifiedChatGuest(slug).catch(() => ({ phone: null, reviewTenantId: undefined }))
+    const { phone, reviewTenantId } = await getVerifiedChatGuest(slug)
     const context = await readOwnedPublicChatAudio(slug, conversationId, phone, reviewTenantId)
     const access = await resolveAiAccess(context.tenant.id, 'transcription')
     if (!access) throw new AdminMenuError(503, 'Audio not configured')

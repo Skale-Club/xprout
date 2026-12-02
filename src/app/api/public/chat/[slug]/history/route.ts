@@ -33,8 +33,8 @@ async function loadHistory(request: Request, { params }: { params: Promise<{ slu
   if (!UUID.test(conversationId)) return NextResponse.json({ error: 'Invalid conversation' }, { status: 400 })
 
   if (adminMenusOwned()) {
-    const { phone, reviewTenantId } = await getVerifiedChatGuest(slug).catch(() => ({ phone: null, reviewTenantId: undefined }))
     try {
+      const { phone, reviewTenantId } = await getVerifiedChatGuest(slug)
       return NextResponse.json({ messages: historyForDisplay(await readOwnedPublicChatHistory(slug, conversationId, phone, reviewTenantId)) })
     } catch (error) {
       if (!(error instanceof AdminMenuError)) log.error('chat.history_error', { err: error })

@@ -28,9 +28,9 @@ function validatePhone(phone: string): boolean {
 async function handlePOST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
   if (adminMenusOwned()) {
-    const { phone, reviewTenantId } = await getVerifiedChatGuest(slug).catch(() => ({ phone: null, reviewTenantId: undefined }))
-    if (!phone) return NextResponse.json(chatErrorBody(new PhoneVerificationError()), { status: 401 })
     try {
+      const { phone, reviewTenantId } = await getVerifiedChatGuest(slug)
+      if (!phone) return NextResponse.json(chatErrorBody(new PhoneVerificationError()), { status: 401 })
       return NextResponse.json(await createOwnedPublicChatSession(slug, phone, reviewTenantId))
     } catch (error) {
       if (!(error instanceof AdminMenuError)) log.error('chat.session_error', { err: error })

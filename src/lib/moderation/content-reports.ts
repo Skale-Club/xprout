@@ -4,7 +4,7 @@ import { tenantAdminBody } from '@/lib/admin/owned-tenant-administration-http'
 import { getIdentityServices } from '@/lib/auth/identity-services'
 import { getOwnedPrincipal } from '@/lib/auth/owned-principal-runtime'
 import { UUID, ownedAuthSelected, ownedSessionToken } from '@/lib/auth/owned-principal'
-import { getVerifiedGuestPhone } from '@/lib/auth/verified-guest-phone'
+import { getVerifiedChatGuest } from '@/lib/auth/verified-guest-phone'
 import { AdminMenuError } from '@/lib/data/admin-menus'
 import { ownedAdminTransaction } from '@/lib/data/admin-menus-runtime'
 import { historyForDisplay } from '@/lib/chat-agent'
@@ -51,9 +51,9 @@ export async function submitContentReport(request: Request) {
     const input = parsed.data
     let phoneDigits: string | null = null
     if (input.kind === 'assistant') {
-      const verifiedPhone = await getVerifiedGuestPhone().catch(() => null)
-      if (!verifiedPhone) return reply({ error: 'Sign in to report an assistant answer.' }, 401)
-      phoneDigits = verifiedPhone.replace(/\D/g, '')
+      const { phone } = await getVerifiedChatGuest(input.tenantSlug)
+      if (!phone) return reply({ error: 'Sign in to report an assistant answer.' }, 401)
+      phoneDigits = phone.replace(/\D/g, '')
     }
     const ok = await ownedAdminTransaction(true, async query => (await query(
       'SELECT public.content_report_submit($1,$2,$3,$4,$5) AS ok',
