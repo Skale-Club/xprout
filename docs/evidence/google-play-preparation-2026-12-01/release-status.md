@@ -1,20 +1,30 @@
 # Xprout Google Play release evidence
 
-Snapshot from December 1, 2026, Eastern time.
+Snapshot taken after the production submission on December 2, 2026, Eastern time.
 
 ## Build and Play Console
 
-The release for package `com.xprout.app` uses version `0.1.0` and version code `1`. Google Play received the signed bundle and saved an internal release draft. The **Xprout internal testers** list was saved with one owner tester selected. The internal track was inactive and version code 1 remained a draft. Internal rollout, review submission, public availability, and the Play-installed device test were pending. The [signed build receipt](android-build.json) records the bundle and signing fingerprints.
+Package `com.xprout.app` uses version `0.1.0` and version code `1`. The [signed build receipt](android-build.json) records the artifact hashes, signing fingerprints, and track details.
 
-The Play Console listing showed **Ready to send for review** with English (United States), Portuguese (Brazil), Spanish (Latin America), and six phone screenshots saved. App content showed 8 of 11 items complete. The store settings had Business saved as the category, `support@xprout.app` as support email, and `https://xprout.app` as the website. [Play Console app record](https://play.google.com/console/u/0/developers/9003252933054961379/app/4976204207380736633/app-dashboard)
+| Track | Version | Observed state |
+| --- | --- | --- |
+| Internal testing `4700956019258008663` | `1 (0.1.0)` | Available from December 1 at 23:53 EST (December 2 at 04:53 UTC) to the one owner tester in **Xprout internal testers**. |
+| Production `4697812884764109270` | `1 (0.1.0)` | Full rollout configured for Brazil and the United States. Play confirmed submission of 13 changes on December 2 at approximately 00:20 EST (05:20 UTC). Publishing overview showed **Changes in review** while the preliminary quick checks were running. |
+
+Managed publishing was off. The submission was awaiting quick checks and handoff to Play's review. Approval and public availability had yet to be verified. Physical-device testing through a Play-installed build was pending. ADB listed no connected devices, and no emulator was launched. [Play Console Publishing overview](https://play.google.com/console/u/0/developers/9003252933054961379/app/4976204207380736633/publishing-overview)
+
+Play accepted six phone screenshots and showed the English (United States), Portuguese (Brazil), and Spanish (Latin America) listings ready for review. All 11 App content items were complete. The Business category had `support@xprout.app` and the HTTPS website saved. The adult audience was 18 and over. Ads, Advertising ID, government, and health declarations were negative. The Financial features declaration identified rewards. IARC assigned **12** in Brazil and **Teen** in the United States.
+
+Two restricted App access entries were saved for the merchant and guest. Full reviewer access was attested after the role tests. Optional trusted-partner feedback was off. The [Data safety record](../../../android/store-listing/data-safety.md) summarizes the saved disclosure.
 
 ## Web runtime and review fixture
 
-- Production readback confirmed `9059ab16db336300726959a5d92c9f7fcf23da56` live after the main branch CI passed. [Main CI run](https://github.com/Skale-Club/xprout/actions/runs/46808906596)
-- The owned production schema workflow applied three migrations covering the reviewer identity provider, account deletion, and content reporting. [Schema apply run](https://github.com/Skale-Club/xprout/actions/runs/46811417822)
-- The fixture merchant and guest each signed in through the real Google Identity Platform and received an Xprout app session. Browser sign-in succeeded for both roles. The guest completed the configured invisible reCAPTCHA flow with its production configuration unchanged.
-- The guest used the sample menu assistant to ask the price of the Harvest grain bowl. The live answer displayed 14 USD, the price in the fixture menu. The screenshot shows the visible **Report answer** control.
-- The assistant scope and reporting hotfix `a8bf22c0f176b55ed518e6abf50cce3c03a8832f` had a separate main CI run in progress at this snapshot. Its production verification remained pending. [Hotfix CI run](https://github.com/Skale-Club/xprout/actions/runs/46812543069)
+- Production readback confirmed `a8bf22c0f176b55ed518e6abf50cce3c03a8832f`. Main CI passed 2,387 unit tests, 133 Playwright tests, 36 SEO checks, Lighthouse, and the PostgreSQL gates. [Main CI run](https://github.com/Skale-Club/xprout/actions/runs/46812543069)
+- The owned production schema workflow applied the three migrations for reviewer identity, account deletion, and content reporting. [Schema apply run](https://github.com/Skale-Club/xprout/actions/runs/46811417822)
+- The owner verified normal browser sign-in through the real Google Identity Platform and an Xprout app session for both fixture roles. The guest completed the configured invisible reCAPTCHA without a production configuration change.
+- All 58 browser-session smoke checks passed on `a8bf22c0`. They covered readiness, both Digital Asset Links certificates, privacy and deletion pages, merchant menus, products, settings, tables and kitchen display, the sample cash order and idempotent replay, the order transition and guest history, assistant response and reporting, cross-tenant denials, restricted support roles, and blocked Android digital billing. The local readback is `.cache/ops/xprout-live-checks-receipt.json`.
+- The guest used the live text assistant to ask the price of the Harvest grain bowl. It displayed 14 USD and accepted the answer report on the deployed hotfix. A live voice transcription also passed during the earlier `9059ab16` fixture verification. [Earlier main CI run](https://github.com/Skale-Club/xprout/actions/runs/46808906596)
+- Six additional loyalty checks passed after enabling the sample restaurant's program. The fixture earns one point per 500 cents and offers 1,000 cents off at 20 points. The settings and guest Rewards card agreed. Other store settings and the guest's zero balance were preserved. The local readback is `.cache/ops/xprout-loyalty-receipt.json`.
 
 ## Legal and support
 

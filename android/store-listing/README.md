@@ -4,7 +4,7 @@
 
 [English (United States)](en-US.json), [Portuguese (Brazil)](pt-BR.json) and [Spanish (Latin America)](es-419.json) describe the merchant Android experience. Xprout is free to install for existing restaurant accounts. Some restaurant features require an active plan. The Android listing directs people to sign in through the app. Restaurant order and payment options vary by restaurant.
 
-[Metadata](metadata.json) includes the package, Business category, contact, privacy policy and deletion URL. The support mailbox passed a delivery check. The [Data safety draft](data-safety.md) documents source evidence for the Console questions.
+[Metadata](metadata.json) includes the package, Business category, contact, privacy policy and deletion URL. The support mailbox passed a delivery check. The [Data safety record](data-safety.md) summarizes the saved Console answers and their source evidence.
 
 ## Graphics
 

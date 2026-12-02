@@ -20,7 +20,30 @@
   "developerId": "9003252933054961379",
   "playAppId": "4976204207380736633",
   "defaultLocale": "en-US",
-  "playStatus": "Bundle 1 (0.1.0) received and internal release draft saved",
+  "playStatus": "Bundle 1 available for internal testing and submitted for production. Play quick checks pending",
+  "playConsoleSnapshot": {
+    "internalTesting": {
+      "trackId": "4700956019258008663",
+      "versionCode": 1,
+      "status": "available",
+      "releasedAt": "2026-12-01T23:53-05:00",
+      "selectedTesters": 1
+    },
+    "production": {
+      "trackId": "4697812884764109270",
+      "versionCode": 1,
+      "countries": ["BR", "US"],
+      "rolloutPercent": 100,
+      "submittedAtApproximate": "2026-12-02T00:20-05:00",
+      "submittedChangeCount": 13,
+      "publishingOverview": "Changes in review",
+      "quickChecks": "running",
+      "managedPublishing": false,
+      "approvalVerified": false,
+      "publicAvailabilityVerified": false
+    },
+    "playInstalledDeviceVerified": false
+  },
   "playAppSigningSha256": [
     "3F:69:13:28:7D:0F:79:8D:94:22:39:BB:F4:CF:07:D4:38:84:9D:9C:A3:9E:1D:5F:9F:89:D5:D4:BB:46:1C:25"
   ],
