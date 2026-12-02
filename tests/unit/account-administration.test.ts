@@ -29,6 +29,14 @@ describe('native account boundaries before SQL mutation',()=>{
   await expect(issueStaffAccess(q,context,'contact@example.test','invite')).rejects.toMatchObject({status:404})
   expect(q.mock.calls.some(([text])=>text.startsWith('INSERT INTO public.profiles')||text.startsWith('UPDATE public.app_accounts'))).toBe(false)
  })
+ it('prevents sample staff invites or resets before reading the target account', async () => {
+  vi.stubEnv('PLAY_REVIEW_TENANT_ID', tenantId)
+  try {
+   const q = query()
+   for (const kind of ['invite', 'recovery'] as const) await expect(issueStaffAccess(q, context, targetId, kind)).rejects.toMatchObject({ status: 403 })
+   expect(q.mock.calls.some(([text]) => /FOR UPDATE OF p,a|\b(?:INSERT|UPDATE|DELETE)\b/.test(text))).toBe(false)
+  } finally { vi.unstubAllEnvs() }
+ })
  it('requires fresh factor and bounded provider check before any case query or account change',async()=>{
   const q=query(),proof={userId:targetId,projectId:'project',subject:'subject',authenticatedAt:Math.floor(Date.now()/1000),checkedAt:Date.now()}
   await expect(completeStaffAccess(q,{...proof,authenticatedAt:proof.authenticatedAt-301},'recovery','x'.repeat(43))).rejects.toMatchObject({status:401})

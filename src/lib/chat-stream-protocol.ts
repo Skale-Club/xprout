@@ -19,6 +19,7 @@ export interface ChatDonePayload {
   cart_changes: Array<Pick<ResolvedCartLineChange, 'line_id' | 'quantity'>>
   staff_called: boolean
   remaining_today: number
+  assistant_message_id?: string
 }
 
 export type ChatStreamEvent =

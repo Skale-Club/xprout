@@ -429,6 +429,7 @@ export const MAX_USER_MESSAGE_CHARS = 1000
 const MAX_HISTORY_MESSAGE_CHARS = 2000
 
 export interface StoredMessage {
+  id?: string
   role: string
   content: string | null
 }
@@ -631,7 +632,7 @@ function stripAnnotations(content: string): string {
   }
 }
 
-export interface DisplayMessage { role: 'user' | 'assistant'; content: string }
+export interface DisplayMessage { id?: string; role: 'user' | 'assistant'; content: string }
 
 /**
  * Stored rows (newest first, as the history queries return them) as the
@@ -643,7 +644,7 @@ export function historyForDisplay(rowsNewestFirst: StoredMessage[]): DisplayMess
   for (const row of [...rowsNewestFirst].reverse()) {
     if (row.role !== 'user' && row.role !== 'assistant') continue
     const content = (row.role === 'assistant' ? stripAnnotations(row.content ?? '') : row.content ?? '').trim()
-    if (content) out.push({ role: row.role, content })
+    if (content) out.push({ role: row.role, content, ...(row.id ? { id: row.id } : {}) })
   }
   return out.slice(-HISTORY_LIMIT)
 }

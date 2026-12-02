@@ -1,3 +1,4 @@
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 /**
  * stripe.ts - Stripe client initialization and helpers
  *
@@ -168,6 +169,7 @@ export async function createPaymentIntent(params: {
   tipCents?: number
   currency?: string
 }): Promise<PaymentIntentResult> {
+  if (isPlayReviewTenantId(params.tenantId)) throw new PaymentDataError(403, 'This sample restaurant accepts sample cash orders only')
   if (paymentsDataOwned()) return (await import('@/lib/orders/owned-payment-intent')).getOwnedPaymentIntent(params,ownedGateway())
   const supabase = createServiceClient()
 
@@ -243,6 +245,7 @@ export async function getOrCreatePaymentIntent(params: {
   tipCents?: number
   currency?: string
 }): Promise<PaymentIntentResult> {
+  if (isPlayReviewTenantId(params.tenantId)) throw new PaymentDataError(403, 'This sample restaurant accepts sample cash orders only')
   if (paymentsDataOwned()) return (await import('@/lib/orders/owned-payment-intent')).getOwnedPaymentIntent(params,ownedGateway())
   const supabase = createServiceClient()
 

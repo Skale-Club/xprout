@@ -10,6 +10,8 @@
  *   NEXT_PUBLIC_APP_URL        — used to build success/cancel URLs
  */
 import { NextResponse } from 'next/server'
+import { blockedDigitalPurchase, isPlayRequest } from '@/lib/google-play/app-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { stripe } from '@/lib/stripe'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -19,9 +21,11 @@ import { adminMenusOwned, AdminMenuError } from '@/lib/data/admin-menus'
 import { adminChatContext, adminChatError } from '@/lib/admin/chat-context'
 import { createOwnedChatAddonCheckout } from '@/lib/billing/chat-addon-native'
 
-async function createSession() {
+async function createSession(request: Request) {
+  if (isPlayRequest(request)) return blockedDigitalPurchase()
   const effective = await getEffectiveTenant()
   if (!effective) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (isPlayReviewTenantId(effective.tenantId)) return blockedDigitalPurchase('review')
   if (effective.role === 'store-staff') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   if (adminMenusOwned()) {
     try { return NextResponse.json(await createOwnedChatAddonCheckout(await adminChatContext(effective))) }
@@ -75,15 +79,14 @@ async function createSession() {
   return NextResponse.json({ url: session.url })
 }
 
-async function handlePOST() {
-  const r = await createSession()
-  return r
+async function handlePOST(request: Request) {
+  return createSession(request)
 }
 
-async function handleGET() {
+async function handleGET(request: Request) {
   // Convenience: redirect directly to the Checkout URL so the admin can link
   // <a href="/api/admin/chat-addon/billing/checkout"> in the upgrade banner.
-  const r = await createSession()
+  const r = await createSession(request)
   if (!(r instanceof Response)) return r
   const data = await r.clone().json().catch(() => null)
   if (data?.url) return NextResponse.redirect(data.url, { status: 303 })

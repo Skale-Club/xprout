@@ -4,6 +4,8 @@ import { rateLimit, getClientIp } from '@/lib/rate-limit'
 import { adminMenusOwned, AdminMenuError } from '@/lib/data/admin-menus'
 import { recordOwnedPublicScan } from '@/lib/data/public-scans-runtime'
 import { readNativeAnalyticsBody } from '@/lib/data/public-analytics'
+import { allowsPlayReviewMutation } from '@/lib/google-play/review-mutations'
+import { OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 
 export const runtime = 'nodejs'
 
@@ -32,6 +34,7 @@ export async function POST(request: Request) {
     if (!tenant_id || typeof tenant_id !== 'string') {
       return NextResponse.json({ ok: false }, { status: 400 })
     }
+    if (!await allowsPlayReviewMutation(request, tenant_id)) return NextResponse.json({ ok: false }, { status: 403 })
     if (owned) return NextResponse.json(await recordOwnedPublicScan(tenant_id))
     const service = await createServiceClient()
     // Confirm the tenant is real before inserting — drops random UUID spam.
@@ -47,6 +50,7 @@ export async function POST(request: Request) {
     await service.from('scan_events').insert({ tenant_id })
     return NextResponse.json({ ok: true })
   } catch (error) {
+    if (error instanceof OwnedAuthenticationUnavailable) return NextResponse.json({ ok: false }, { status: 503 })
     if (error instanceof AdminMenuError) return NextResponse.json({ ok: false }, { status: error.status })
     return NextResponse.json({ ok: false }, { status: 500 })
   }

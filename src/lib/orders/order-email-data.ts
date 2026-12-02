@@ -1,3 +1,4 @@
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 /**
  * Where the customer order emails get their data and how they are triggered.
  * `buildEmailData` is pure (shared by the owned SQL store and the legacy
@@ -117,7 +118,7 @@ export function legacyOrderEmailStore(service: SupabaseClient, tenantId: string,
  */
 export async function notifyOrderEmail(tenantId: string | null | undefined, orderId: string | null | undefined, kind: OrderEmailKind): Promise<void> {
   try {
-    if (!tenantId || !orderId) return
+    if (!tenantId || !orderId || isPlayReviewTenantId(tenantId)) return
     // Off (no key, or development): log once and stop before touching the database.
     if (!orderEmailMode().send) { await sendOrderEmail({ claim: async () => null, release: async () => {} }, orderId, kind); return }
     // The data layers are imported lazily: they pull in the database drivers.

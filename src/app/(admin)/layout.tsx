@@ -16,6 +16,8 @@ import { ArrowLeft } from 'lucide-react'
 import { listAdminMenus } from '@/lib/admin/menu-data'
 import { ownedAuthSelected } from '@/lib/auth/owned-principal'
 import OwnedAdminLayout from '@/components/admin/OwnedAdminLayout'
+import { isPlayMode } from '@/lib/google-play/request-context'
+import { PlayModeProvider } from '@/lib/google-play/play-mode-context'
 
 type PanelSettings = ServiceSettings & { primary_color?: string | null; accent_color?: string | null }
 
@@ -28,11 +30,11 @@ const LAYOUT_SETTINGS_COLUMNS = [
   'pickup_enabled', 'delivery_enabled', 'upsell_enabled',
 ].join(', ')
 
-export default async function AdminLayout({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+export default async function AdminLayout({ children }: { children: React.ReactNode }) {
+  return <PlayModeProvider enabled={await isPlayMode()}><MerchantLayout>{children}</MerchantLayout></PlayModeProvider>
+}
+
+async function MerchantLayout({ children }: { children: React.ReactNode }) {
   if (ownedAuthSelected()) return <OwnedAdminLayout>{children}</OwnedAdminLayout>
   const service = await createServiceClient()
   const { data: platformSettings } = await service.from('platform_settings').select('app_name, favicon_url').single()

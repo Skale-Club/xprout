@@ -1,0 +1,25 @@
+{
+  "name": "Xprout",
+  "short_name": "Xprout",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "default",
+  "background_color": "#F3EFE5",
+  "theme_color": "#283F32",
+  "icons": [
+    {
+      "src": "/brand/xprout/v1/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/xprout/v1/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

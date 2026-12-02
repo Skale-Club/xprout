@@ -21,6 +21,7 @@ async function readJson(response: Response): Promise<unknown> {
 /** One cancellable deadline covers credentials, STS, IAM and the complete lookup body. */
 export function createGoogleAccountLookup(
   accessToken: (identity: GoogleLookupIdentity, signal: AbortSignal) => Promise<string>, request: typeof fetch = fetch, timeoutMs = 8_000,
+  requiredVerifiedEmail?: string,
 ) {
   return async (identity: GoogleLookupIdentity): Promise<GoogleLookupStatus> => {
     if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(identity.projectId) || typeof identity.subject !== "string"
@@ -36,7 +37,10 @@ export function createGoogleAccountLookup(
         const token = await accessToken(identity, signal); signal.throwIfAborted();
         if (typeof token !== "string" || !token || token.length > 16_384 || /[\r\n]/.test(token)) throw unavailable();
         const response = await request(`https://identitytoolkit.googleapis.com/v1/projects/${identity.projectId}/accounts:lookup`, {
-          method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          method: "POST", headers: {
+            Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+            ...(requiredVerifiedEmail ? { "X-Goog-FieldMask": "users.localId,users.disabled,users.validSince,users.tenantId,users.email,users.emailVerified" } : {}),
+          },
           body: JSON.stringify({ localId: [identity.subject] }), signal, cache: "no-store", redirect: "error",
         });
         if (!response.ok || response.redirected) { void response.body?.cancel().catch(() => {}); throw unavailable(); }
@@ -46,6 +50,8 @@ export function createGoogleAccountLookup(
         if (!account || typeof account !== "object" || !("localId" in account) || account.localId !== identity.subject
           || ("tenantId" in account) || ("disabled" in account && typeof account.disabled !== "boolean")
           || ("validSince" in account && (typeof account.validSince !== "string" || !/^\d+$/.test(account.validSince)))) throw unavailable();
+        if (requiredVerifiedEmail && (!("emailVerified" in account) || account.emailVerified !== true ||
+          !("email" in account) || typeof account.email !== "string" || account.email.toLowerCase() !== requiredVerifiedEmail)) throw unavailable();
         const validSince = "validSince" in account ? Number(account.validSince) : 0;
         if (!Number.isSafeInteger(validSince) || validSince < 0) throw unavailable();
         return { disabled: "disabled" in account && account.disabled === true, validSince };

@@ -1,0 +1,24 @@
+{
+  "artifacts": [
+    {
+      "sha256": "0681E315FF92B78E2C6B6190E34BFCDC5FB7F8AA2A9F363AFCACACFD6D092937",
+      "file": "C:\\Users\\Vanildo\\Dev\\xprout\\.cache\\android\\signed-release-1\\app-release.aab",
+      "bytes": 1209393
+    },
+    {
+      "sha256": "0F30A6B17B1B7EBE10470F3CE1121B010EEF83C7C51BF980652FC9E44D4911B6",
+      "file": "C:\\Users\\Vanildo\\Dev\\xprout\\.cache\\android\\signed-release-1\\app-release.apk",
+      "bytes": 1140498
+    }
+  ],
+  "uploadCertificateSha256": "9F:C7:41:6C:46:B3:6D:08:72:F3:B1:50:C4:53:84:51:BB:84:01:02:5A:19:00:4A:88:76:A2:EC:11:2D:47:2A",
+  "uploaded": false,
+  "versionCode": 1,
+  "versionName": "0.1.0",
+  "signed": true,
+  "packageId": "com.xprout.app",
+  "developerId": "9003252933054961379",
+  "playAppId": "4976204207380736633",
+  "defaultLocale": "en-US",
+  "playStatus": "Created; internal release draft; bundle not yet uploaded"
+}

@@ -7,8 +7,9 @@ import { verifyPublicProject } from '@/lib/auth/public-project-proof'
 import IdentityPilot from '@/app/identity/IdentityPilot'
 import type { GuestBrand } from '@/lib/auth/guest-brand'
 import { requestSite } from '@/lib/site/request-runtime'
+import { isPlayMode } from '@/lib/google-play/request-context'
 
-export default async function IdentityEntry(props: { continueToApp?: boolean; existingAccountLink?: boolean; next?: string; customerFlow?: boolean; linkCurrentAccount?: boolean; staffAccess?: { kind:'invite'|'recovery';code:string }; embedded?: boolean; brand?: GuestBrand | null }) {
+export default async function IdentityEntry(props: { continueToApp?: boolean; existingAccountLink?: boolean; next?: string; customerFlow?: boolean; linkCurrentAccount?: boolean; staffAccess?: { kind:'invite'|'recovery';code:string }; embedded?: boolean; brand?: GuestBrand | null; playReviewAvailable?: boolean }) {
   const locale = await getPublicLocale()
   const t = (source: string) => translatePublic(locale, source)
   if (process.env.GOOGLE_AUTH_ENABLED !== 'true') notFound()
@@ -21,5 +22,5 @@ export default async function IdentityEntry(props: { continueToApp?: boolean; ex
   const site = await requestSite()
   const platformBrand = site.brand.id !== '00000000-0000-4000-8000-000000000001'
     ? { name: site.brand.name, logoUrl: site.brand.logo ?? site.brand.icon ?? null, termsUrl: site.brand.terms_url, privacyUrl: site.brand.privacy_url } : undefined
-  return <IdentityPilot key={props.existingAccountLink ? 'existing' : props.linkCurrentAccount ? 'link' : 'login'} config={config.web} {...props} platformBrand={platformBrand} />
+  return <IdentityPilot key={props.existingAccountLink ? 'existing' : props.linkCurrentAccount ? 'link' : 'login'} config={config.web} {...props} platformBrand={platformBrand} playMode={await isPlayMode()} />
 }

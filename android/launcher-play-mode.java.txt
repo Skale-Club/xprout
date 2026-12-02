@@ -1,0 +1,7 @@
+        if (uri == null || !"https".equalsIgnoreCase(uri.getScheme())
+                || !"xprout.app".equalsIgnoreCase(uri.getHost()) || uri.getUserInfo() != null
+                || (uri.getPort() != -1 && uri.getPort() != 443)) {
+            return Uri.parse("https://xprout.app/dashboard?source=twa");
+        }
+        if (uri.getQueryParameters("source").contains("twa")) return uri;
+        return uri.buildUpon().appendQueryParameter("source", "twa").build();

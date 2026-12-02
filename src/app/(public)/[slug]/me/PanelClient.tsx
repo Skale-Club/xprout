@@ -1,5 +1,8 @@
 'use client'
 
+import { BRAND_URL } from '@/lib/brand'
+import { DELETION_PATH } from '@/lib/account-deletion/copy'
+
 import { signOutGuest } from '@/lib/auth/guest-sign-out'
 import { useRouter } from 'next/navigation'
 import { Clock, CheckCircle2, Package, UtensilsCrossed, Truck, LogOut, MapPin, Phone as PhoneIcon, RefreshCw } from 'lucide-react'
@@ -148,6 +151,7 @@ export default function PanelClient({ tenant, orders, customerPhone,ownedAuth = 
 
       <div className="max-w-lg mx-auto px-4 py-6 space-y-6">
         {signoutError && <p role="alert" className="text-sm text-red-700">{signoutError}</p>}
+        <a href={`${BRAND_URL}${DELETION_PATH}`} className="inline-flex min-h-10 items-center text-sm font-medium text-zinc-700 underline">Request account deletion</a>
         {linkingUnavailable && <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">Some earlier orders could not be linked. Refresh to try again.</p>}
         {ownedAuth && !customerPhone && <p className="rounded-xl bg-white p-4 text-sm text-zinc-600">Your account orders are shown here. <a href={`/identity?action=link&from=${encodeURIComponent(`/${tenant.slug}/me`)}&flow=customer`} className="font-bold underline">Verify your phone</a> to access phone-only menus and link earlier guest orders.</p>}
 

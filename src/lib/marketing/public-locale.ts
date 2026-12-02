@@ -4,7 +4,7 @@ export const PUBLIC_LOCALE_COOKIE = 'xprout_public_lang'
 export const PUBLIC_LOCALE_HEADER = 'x-xprout-public-lang'
 
 export function isPublicPlatformPath(path: string): boolean {
-  return path === '/' || /^\/(?:pricing|terms|privacy|blog|3d-gallery|auth|identity|staff-access|demo|offline)(?:\/|$)/.test(path)
+  return path === '/' || /^\/(?:pricing|terms|privacy|delete-account|blog|3d-gallery|auth|identity|staff-access|demo|offline)(?:\/|$)/.test(path)
 }
 
 export function publicLocale(value: string | null | undefined): PublicLocale | null {

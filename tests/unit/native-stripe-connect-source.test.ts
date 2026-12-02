@@ -19,7 +19,7 @@ import { GET as finish } from '@/app/api/stripe/connect/callback/route'
 import { POST as stop } from '@/app/api/stripe/connect/disconnect/route'
 const token = randomBytes(32).toString('base64url'), sessionHash = createHash('sha256').update(token).digest('hex')
 const tenantId = randomUUID(), actorId = randomUUID(), context = { actorId, tenantId, role: 'store-admin' as const, sessionHash }
-const request = (signed = signOwnedStripeState(actorId, tenantId)) => new Request(`http://localhost/api/stripe/connect/callback?code=offline-code&state=${encodeURIComponent(signed)}`)
+const request = (signed = signOwnedStripeState(actorId, tenantId, sessionHash)) => new Request(`http://localhost/api/stripe/connect/callback?code=offline-code&state=${encodeURIComponent(signed)}`)
 beforeEach(() => {
   vi.stubEnv('OWNED_AUTH_ENABLED','true'); state.headers.mockResolvedValue(new Headers({cookie:`__Host-xm_identity=${token}`})); state.session.mockResolvedValue({userId:actorId,authenticatedAt:new Date()})
   vi.stubEnv('OWNED_ADMIN_MENUS_ENABLED', 'true'); vi.stubEnv('OAUTH_STATE_SECRET', randomBytes(32).toString('hex'))
@@ -40,7 +40,7 @@ it('owned initiation signs the current actor/tenant before redirecting without a
   expect(state.source).not.toHaveBeenCalled(); expect(state.cookie).not.toHaveBeenCalled()
 })
 it('callback rejects a different actor/tenant or invalid signature before provider/SQL writes', async () => {
-  for (const signed of [signOwnedStripeState(randomUUID(), tenantId), signOwnedStripeState(actorId, randomUUID()), 'invalid-state']) {
+  for (const signed of [signOwnedStripeState(randomUUID(), tenantId, sessionHash), signOwnedStripeState(actorId, randomUUID(), sessionHash), 'invalid-state']) {
     const response = await finish(request(signed), undefined)
     expect(response.headers.get('location')).toContain('stripe=invalid_state')
   }
@@ -132,4 +132,11 @@ it('all shared metadata helpers select SQL before an explicitly supplied legacy 
   expect(await actual.isStripeEnabled(tenantId, {} as never)).toBe(true); expect(await actual.hasStripeConnectFeature(tenantId, {} as never)).toBe(true)
   state.available.mockRejectedValue(new AdminMenuError(503, 'unavailable')); await expect(actual.isStripeEnabled(tenantId)).rejects.toMatchObject({ status: 503 })
   expect(state.source).not.toHaveBeenCalled()
+})
+
+it('rejects an otherwise valid callback from a different browser session before provider exchange', async () => {
+  const signed=signOwnedStripeState(actorId,tenantId,'b'.repeat(64))
+  const response=await finish(request(signed),undefined)
+  expect(response.headers.get('location')).toContain('stripe=invalid_state')
+  expect(state.claim).not.toHaveBeenCalled();expect(state.token).not.toHaveBeenCalled();expect(state.connect).not.toHaveBeenCalled()
 })

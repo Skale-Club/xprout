@@ -1,5 +1,6 @@
 import { createIdentityHttp } from './identity-http'
-import { verifyGoogleIdentity } from './google-identity'
+import { verifyGoogleIdentity, verifyPlayReviewIdentity } from './google-identity'
+import { isPlayReviewUserId, readPlayReviewAuthConfig } from './play-review-config'
 import { identityLegacyProofConfig } from './identity-runtime-config'
 import { createLegacyOwnerReader } from './legacy-account-proof'
 import { verifyPublicProject } from './public-project-proof'
@@ -22,6 +23,19 @@ function runtime() {
     verifyConfig: () => verifyPublicProject({ ...config.web, projectNumber: config.projectNumber, origin: config.origin }),
     allowRequest: async request => (await rateLimit('identity-pilot', getClientIp(request), 30, '15 m')).ok,
     verify: token => verifyGoogleIdentity(token, config.web.projectId, { recent: true }),
+    playReviewConfig: async () => {
+      const review = ownedAuthSelected() && readPlayReviewAuthConfig()
+      if (!review) return null
+      await verifyPublicProject({ ...review.web, projectNumber: review.projectNumber, origin: config.origin })
+      return review.web
+    },
+    playReviewLogin: async token => {
+      const review = ownedAuthSelected() && readPlayReviewAuthConfig()
+      if (!review) return null
+      let identity
+      try { identity = await verifyPlayReviewIdentity(token, review) } catch { return null }
+      return store.createPlayReviewSession(identity)
+    },
     legacyOwner: async (token, signal) => {
       try {
         // Independent online proof by immutable UID; never an email/JWKS fallback.
@@ -30,6 +44,7 @@ function runtime() {
     },
     legacyPasswordOwner: (email,password,signal) => readLegacyPasswordOwner(email,password,{ signal }),
     eligibleOwner: async userId => {
+      if (isPlayReviewUserId(userId)) return false
       const principal = await new OwnedPrincipalRepository((text,values) => pool.query(text,values)).profile(userId,new Date())
       return !!principal && !principal.mustChangePassword
     },

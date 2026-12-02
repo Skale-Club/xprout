@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from 'jose'
-import { verifyGoogleIdentity } from '@/lib/auth/google-identity'
+import { verifyGoogleIdentity, verifyPlayReviewIdentity } from '@/lib/auth/google-identity'
 
 const now = new Date('2026-11-03T18:00:00Z')
 const seconds = now.getTime() / 1000
@@ -17,6 +17,27 @@ async function token(overrides: Record<string, unknown> = {}) {
     firebase: { sign_in_provider: 'phone' }, ...overrides }).setProtectedHeader({ alg: 'RS256', kid: 'test' }).sign(privateKey)
 }
 const verify = async (overrides: Record<string, unknown> = {}, recent = false) => verifyGoogleIdentity(await token(overrides), 'skaleclub', { keys, now, recent })
+
+describe('isolated Play reviewer signed identity', () => {
+  const pins = { projectId: 'xprout-play-review-fixture', subject: 'dedicated-reviewer-uid', email: 'reviewer@example.test' }
+  const claims = { aud: pins.projectId, iss: 'https://securetoken.google.com/' + pins.projectId,
+    sub: pins.subject, email: pins.email, email_verified: true, firebase: { sign_in_provider: 'password' } }
+  it('accepts the exact verified password proof and preserves the normal provider boundary', async () => {
+    const signed = await token(claims)
+    await expect(verifyPlayReviewIdentity(signed, pins, { keys, now })).resolves.toEqual(
+      { ...pins, provider: 'password', authenticatedAt: seconds },
+    )
+    await expect(verifyGoogleIdentity(signed, pins.projectId, { keys, now })).rejects.toThrow('Unsupported identity provider')
+  })
+  it.each([
+    { aud: 'skaleclub' }, { aud: [pins.projectId, 'other-project'] }, { iss: 'https://securetoken.google.com/skaleclub' },
+    { sub: 'other-uid' }, { email: 'other@example.test' }, { email_verified: false },
+    { firebase: { sign_in_provider: 'google.com' } }, { firebase: { sign_in_provider: 'phone' } },
+    { firebase: { sign_in_provider: 'password', tenant: 'other' } }, { auth_time: seconds - 301 },
+  ])('rejects a mismatched reviewer claim %j', async patch => {
+    await expect(verifyPlayReviewIdentity(await token({ ...claims, ...patch }), pins, { keys, now })).rejects.toThrow()
+  })
+})
 
 describe('Google signed identity boundary', () => {
   it('accepts a signed verified phone and ignores app role claims', async () => {

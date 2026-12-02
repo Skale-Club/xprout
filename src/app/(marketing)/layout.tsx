@@ -1,3 +1,4 @@
+import { isPlayMode } from '@/lib/google-play/request-context'
 import { getPublicLocale } from '@/lib/marketing/public-locale-server'
 import { translatePublic } from '@/lib/marketing/public-translate'
 import { publicIntlLocale } from '@/lib/marketing/public-locale'
@@ -89,14 +90,14 @@ export default async function MarketingLayout({
 }: {
   children: React.ReactNode
 }) {
-  const ps = await getPlatformSettings()
+  const [ps, playMode] = await Promise.all([getPlatformSettings(), isPlayMode()])
   const { primary, onPrimary } = platformColors(ps?.cta_color)
 
   return (
     <MarketingFrame
       style={{ '--primary': primary, '--primary-foreground': onPrimary } as CSSProperties}
     >
-      <PlatformTagManager />
+      {!playMode && <PlatformTagManager />}
       {children}
     </MarketingFrame>
   )

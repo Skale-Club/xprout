@@ -36,7 +36,10 @@ const MODE_TEXT: Record<AiBillingMode, { title: string; body: string }> = {
 const API = '/api/admin/ai'
 
 /** The restaurant's AI page: this month's usage and, only when the platform allows it, their own OpenRouter key. */
+import { usePlayMode } from '@/lib/google-play/play-mode-context'
+
 export default function AiSettingsClient() {
+  const playMode = usePlayMode()
   const [data, setData] = useState<Payload | null>(null)
   const [key, setKey] = useState('')
   const [saving, setSaving] = useState(false)
@@ -72,8 +75,8 @@ export default function AiSettingsClient() {
             <Sparkles className="h-5 w-5 text-primary" />
             <span className="text-[10px] font-black uppercase tracking-[0.3em] text-zinc-400">Administration</span>
           </div>
-          <h1 className="text-4xl font-black tracking-tight text-zinc-950">AI & billing</h1>
-          <p className="mt-1 text-sm font-bold text-zinc-500">How the AI features (chat, voice, translations) are paid for</p>
+          <h1 className="text-4xl font-black tracking-tight text-zinc-950">{playMode ? 'AI usage' : 'AI & billing'}</h1>
+          <p className="mt-1 text-sm font-bold text-zinc-500">{playMode ? 'Usage for chat, voice and translations' : 'How the AI features (chat, voice, translations) are paid for'}</p>
         </div>
       </div>
 
@@ -81,21 +84,21 @@ export default function AiSettingsClient() {
         <p className="flex items-center gap-2 text-sm text-zinc-500"><Loader2 className="size-4 animate-spin" />Loading…</p>
       ) : (
         <div className="space-y-6">
-          {mode && (
+          {!playMode && mode && (
             <div className="rounded-[1.25rem] border border-blue-200 bg-blue-50 p-6 text-sm text-blue-900">
               <p className="font-bold">{mode.title}</p>
               <p className="mt-1">{mode.body}</p>
             </div>
           )}
 
-          {data.last_key_error && data.client_key_allowed && (
+          {!playMode && data.last_key_error && data.client_key_allowed && (
             <p role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
               <span>OpenRouter rejected your key on {new Date(data.last_key_error_at ?? '').toLocaleString()}. Check its credit at openrouter.ai, or paste a new key. Until then, AI usage runs on our key and goes on your plan invoice.</span>
             </p>
           )}
 
-          {!data.client_key_allowed ? (
+          {playMode ? null : !data.client_key_allowed ? (
             <p className="rounded-[1.25rem] border border-zinc-100 bg-white p-6 text-sm text-zinc-600 shadow-sm">
               Your AI key is managed by the platform. Want to pay OpenRouter directly with your own key? Contact support and we can turn it on for you.
             </p>
@@ -132,11 +135,11 @@ export default function AiSettingsClient() {
               <p className="mt-2 text-3xl font-black tabular-nums text-zinc-950">{data.month?.calls ?? 0}</p>
               {!!data.month?.calls_on_own_key && <p className="mt-1 text-xs text-zinc-500">{data.month.calls_on_own_key} on your own key</p>}
             </div>
-            <div className="rounded-[1.25rem] border border-zinc-100 bg-white p-6 shadow-sm">
+            {!playMode && <div className="rounded-[1.25rem] border border-zinc-100 bg-white p-6 shadow-sm">
               <p className="text-[10px] font-black uppercase tracking-widest text-zinc-400">Added to your invoice this month</p>
               <p className="mt-2 text-3xl font-black tabular-nums text-zinc-950">{formatBrl(data.month?.charge_usd, data.usd_to_brl)}</p>
               <p className="mt-1 text-xs text-zinc-500">Estimate. Usage on your own key is billed by OpenRouter, not here.</p>
-            </div>
+            </div>}
           </div>
         </div>
       )}

@@ -16,6 +16,7 @@ import { log } from '@/lib/observability/log'
 import { adminMenusOwned, AdminMenuError } from '@/lib/data/admin-menus'
 import { createOwnedPublicWaiterCall } from '@/lib/data/public-waiter-calls-runtime'
 import { readNativeAnalyticsBody } from '@/lib/data/public-analytics'
+import { playReviewMutationTenant } from '@/lib/google-play/review-mutations'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,10 +37,11 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ slug
   const tableId = parseTableParam(typeof body?.table_id === 'string' ? body.table_id : undefined)
   if (!tableId) return NextResponse.json({ error: 'Unknown table' }, { status: 400 })
   const reason = parseCallReason(body?.reason)
+  const reviewTenantId = await playReviewMutationTenant(request)
 
   if (owned) {
     try {
-      const result = await createOwnedPublicWaiterCall(slug, tableId, reason)
+      const result = await createOwnedPublicWaiterCall(slug, tableId, reason, reviewTenantId)
       return NextResponse.json(result.body, { status: result.status })
     } catch (error) {
       return NextResponse.json({ error: error instanceof AdminMenuError ? error.message : 'Could not call the waiter' }, { status: error instanceof AdminMenuError ? error.status : 503 })
@@ -54,6 +56,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ slug
     .eq('is_active', true)
     .maybeSingle()
   if (!tenant) return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 })
+  if (reviewTenantId && tenant.id !== reviewTenantId) return NextResponse.json({ error: 'Review access is limited to the sample restaurant.' }, { status: 403 })
 
   const settings = (Array.isArray(tenant.tenant_settings) ? tenant.tenant_settings[0] : tenant.tenant_settings) ?? null
   const capabilities = await getTenantServiceCapabilities(tenant.id, settings, service)

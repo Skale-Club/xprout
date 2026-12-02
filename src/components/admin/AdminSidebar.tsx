@@ -42,6 +42,8 @@ import {
   Tag,
 } from 'lucide-react'
 
+import { usePlayMode } from '@/lib/google-play/play-mode-context'
+
 const mainItems = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/analytics', label: 'Analytics', icon: BarChart3 },
@@ -94,6 +96,7 @@ export default function AdminSidebar({
   chatAvailable?: boolean
   ownedAuth?: boolean
 }) {
+  const playMode = usePlayMode()
   const pathname = usePathname()
   const router = useRouter()
   const supabase = ownedAuth ? null : createClient()
@@ -122,7 +125,12 @@ export default function AdminSidebar({
     ? adminPanelItems.filter((item) => item.href === '/settings/qrcode' || item.href === '/settings/password')
     : adminPanelItems
   ).filter(item => item.href !== '/settings/chat' || chatAvailable)
-    .map(item => ownedAuth && item.href === '/settings/password' ? { ...item, href: '/identity', label: 'Account access' } : item)
+    .filter(item => !playMode || item.href !== '/settings/subscription')
+    .map(item => {
+      if (ownedAuth && item.href === '/settings/password') return { ...item, href: '/identity', label: 'Account access' }
+      if (playMode && item.href === '/settings/ai') return { ...item, label: 'AI usage' }
+      return item
+    })
 
   useEffect(() => {
     setSelectedMenuId(activeMenuId)
@@ -265,7 +273,7 @@ export default function AdminSidebar({
           <LogOut className="w-4 h-4 text-zinc-500 group-hover:text-red-500 transition-colors" />
           Sign out
         </button>}
-        <Link href="/" aria-label={`Powered by ${appName}`} className="flex min-h-11 items-center gap-1 pl-4 text-[10px] font-bold uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-white">
+        <Link href={playMode ? "/dashboard" : "/"} aria-label={`Powered by ${appName}`} className="flex min-h-11 items-center gap-1 pl-4 text-[10px] font-bold uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-white">
           <span aria-hidden="true" className="whitespace-nowrap">Powered by</span>
           <PanelPlatformBrand appName={appName} logoUrl={logoUrl} tone="ivory" placement="credit" />
         </Link>

@@ -4,6 +4,11 @@
   "private": true,
   "browserslist": "> 0.5%, last 2 versions, not dead, not IE 11",
   "scripts": {
+    "android:check": "node android/prepare.mjs check",
+    "android:inputs": "node android/prepare.mjs generate",
+    "android:generate": "node android/generate-project.mjs",
+    "android:test": "node --test android/preparation.test.mjs",
+    "android:check-web": "node scripts/check-play-web.mjs",
     "dev": "node scripts/dev.mjs",
     "build": "next build",
     "start": "next start",

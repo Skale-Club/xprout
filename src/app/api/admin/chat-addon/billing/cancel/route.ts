@@ -6,6 +6,8 @@
  * fires on the actual cancellation.
  */
 import { NextResponse } from 'next/server'
+import { blockedDigitalPurchase } from '@/lib/google-play/app-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { stripe } from '@/lib/stripe'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -17,6 +19,7 @@ import { cancelOwnedChatAddon } from '@/lib/billing/chat-addon-native'
 async function handlePOST() {
   const effective = await getEffectiveTenant()
   if (!effective) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (isPlayReviewTenantId(effective.tenantId)) return blockedDigitalPurchase('review')
   if (effective.role === 'store-staff') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   if (adminMenusOwned()) {
     try { return NextResponse.json(await cancelOwnedChatAddon(await adminChatContext(effective))) }

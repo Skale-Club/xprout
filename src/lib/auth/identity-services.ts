@@ -5,6 +5,8 @@ import { createGoogleAccountStatusReader } from './provider-account-status'
 import { readGoogleRuntimeAdc } from './google-runtime-adc'
 import { getGoogleX509AccessToken } from './google-x509-access-token'
 import { createGoogleCustomerAccountReader } from './google-customer-account'
+import { createGoogleAccountLookup } from './google-account-lookup'
+import { readPlayReviewAuthConfig } from './play-review-config'
 
 let services: ReturnType<typeof createServices> | undefined
 
@@ -28,7 +30,15 @@ function createServices() {
   // the extra live account-status lookup is replaced by the verified token's own claims. Never in production.
   const tokenOnly = process.env.NODE_ENV !== 'production' && !process.env.DEV_GOOGLE_AUTH_ADC_ROOT
   const status = async (identity: Parameters<typeof lookup>[0]) => {
-    if (process.env.GOOGLE_AUTH_ENABLED !== 'true' || identity.projectId !== identityRuntimeConfig().web.projectId) throw new Error('Identity project mismatch')
+    if (process.env.GOOGLE_AUTH_ENABLED !== 'true') throw new Error('Identity project mismatch')
+    const primary = identityRuntimeConfig().web.projectId
+    if (identity.projectId !== primary) {
+      const review = readPlayReviewAuthConfig()
+      if (!review || review.projectId !== identity.projectId || review.subject !== identity.subject) throw new Error('Identity project mismatch')
+      // The same read-only workload principal must be granted users.get in the isolated project.
+      // The development token-only path for normal sign-in never applies here.
+      return createGoogleAccountLookup((_identity, signal) => accessToken(signal), fetch, 8_000, review.email)(identity)
+    }
     if (tokenOnly) return { disabled: false, validSince: 0 }
     return lookup(identity)
   }

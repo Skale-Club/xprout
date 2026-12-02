@@ -4,6 +4,7 @@ import {tenantEffectDigest} from '../../data/tenant-effect-operations'
 import {decryptApiKey} from '../../crypto'
 import {planAiAccess,parseBillingMode,clampMarkup,type KeyChoice} from '../../ai/billing-rules'
 import {platformOpenRouterKey} from '../../ai/openrouter'
+import {isPlayReviewTenantId} from '../../google-play/review-policy'
 import type {BlogSettingsRow,BlogEditorialFacts} from '../generator'
 import type {TenantBlogContext} from '../tenant-context'
 import {scoreItem,MIN_RSS_SCORE,type RssItemRow} from '../rss'
@@ -17,10 +18,12 @@ export async function readNativeBlogGenerationFacts(query:AdminMenuQuery,context
  const settings=dto(raw) as unknown as BlogSettingsRow
  settings.openrouter_api_key=decrypt(raw.openrouter_api_key)
  const platform=await readPlatformAiRecord(query),tenantAi=scope?await readTenantAiRecord(query,scope):null,envKey=platformOpenRouterKey()
- const access=planAiAccess({feature:'blog',tenantId:scope,tenantMode:parseBillingMode(tenantAi?.billing_mode),tenantKey:decrypt(tenantAi?.openrouter_api_key),tenantMarkupPct:tenantAi?.markup_pct==null?null:Number(tenantAi.markup_pct),platformKey:decrypt(platform?.openrouter_api_key)??envKey,defaultMode:parseBillingMode(platform?.default_billing_mode)??'platform',defaultMarkupPct:clampMarkup(Number(platform?.default_markup_pct??30))})
+ const reviewTenant = isPlayReviewTenantId(scope)
+ const access=planAiAccess({feature:'blog',tenantId:scope,tenantMode:reviewTenant ? 'included' : parseBillingMode(tenantAi?.billing_mode),tenantKey:reviewTenant ? null : decrypt(tenantAi?.openrouter_api_key),tenantMarkupPct:tenantAi?.markup_pct==null?null:Number(tenantAi.markup_pct),platformKey:decrypt(platform?.openrouter_api_key)??envKey,defaultMode:parseBillingMode(platform?.default_billing_mode)??'platform',defaultMarkupPct:clampMarkup(Number(platform?.default_markup_pct??30))})
  // Preserve the existing generator's primary choice; do not invent paid retries
  // or enable a fallback the old blog pipeline did not execute.
- const choice:KeyChoice|null=settings.openrouter_api_key?{apiKey:settings.openrouter_api_key,keySource:scope?'tenant':'platform',billable:false,markupPct:0}:access?.primary??null
+ const overrideKey = reviewTenant ? null : settings.openrouter_api_key
+ const choice:KeyChoice|null=overrideKey?{apiKey:overrideKey,keySource:scope?'tenant':'platform',billable:false,markupPct:0}:access?.primary??null
  let tenantContext:TenantBlogContext|null=null
  if(scope){
   const store=(await query('SELECT address,business_type,tagline,about,whatsapp,delivery_enabled,pickup_enabled,dine_in_enabled,whatsapp_orders_enabled FROM public.tenant_settings WHERE tenant_id=$1',[scope])).rows[0]??{}
@@ -43,7 +46,7 @@ export async function readNativeBlogGenerationFacts(query:AdminMenuQuery,context
  // snapshot taken at the start; editing a dish mid-generation must not discard
  // an already paid post.
  const stableSettings={...raw};delete stableSettings.last_run_at;delete stableSettings.lock_acquired_at;delete stableSettings.updated_at
- const digest=tenantEffectDigest({settings:stableSettings,platform,tenantAi:tenantAi?{billing_mode:tenantAi.billing_mode,openrouter_api_key:tenantAi.openrouter_api_key,markup_pct:tenantAi.markup_pct}:null,environmentKeyDigest:envKey?tenantEffectDigest(envKey):null})
+ const digest=tenantEffectDigest({settings:stableSettings,...(reviewTenant?{reviewTenant:true}:{}),platform,tenantAi:tenantAi?{billing_mode:tenantAi.billing_mode,openrouter_api_key:tenantAi.openrouter_api_key,markup_pct:tenantAi.markup_pct}:null,environmentKeyDigest:envKey?tenantEffectDigest(envKey):null})
  return {scope,settings,choice,tenantContext,editorial:{posts,feedback},recentPillars,rssItem,digest}
 }
 export async function requireNativeBlogFacts(query:AdminMenuQuery,context:NativeBlogContext,digest:string){

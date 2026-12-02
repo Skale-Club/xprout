@@ -1,5 +1,7 @@
 'use client'
 
+import SignInTerms from '@/components/auth/SignInTerms'
+
 import { usePublicLocale, PublicLanguagePicker } from '@/components/marketing/PublicLocale'
 
 import { DeliveryImage } from '@/components/delivery-image'
@@ -9,6 +11,7 @@ import { isDefaultPlatformLogo, platformLogoUrl } from '@/lib/platform-brand'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { googleProof, phoneProof, type IdentityWebConfig } from '@/lib/auth/identity-browser'
 import { requireLoginAuthority } from '@/lib/auth/browser-login-authority'
+import { playReviewCopy } from '@/app/auth/play-review/copy'
 import { completeOwnedLogin, ownedLoginDestination, OwnedLoginError } from '@/lib/auth/browser-owned-login'
 import Link from 'next/link'
 import { ArrowRight, Check, ChevronLeft } from 'lucide-react'
@@ -51,13 +54,15 @@ function googleEmail(token: string): string {
   } catch { return 'this Google account' }
 }
 
-export default function IdentityPilot({ config, continueToApp = false, existingAccountLink = false, next = '/',customerFlow = false,linkCurrentAccount = false,staffAccess,embedded = false,brand = null, platformBrand }: {
+export default function IdentityPilot({ config, continueToApp = false, existingAccountLink = false, next = '/',customerFlow = false,linkCurrentAccount = false,staffAccess,embedded = false,brand = null, platformBrand, playReviewAvailable = false, playMode = false }: {
   config: IdentityWebConfig; continueToApp?: boolean; existingAccountLink?: boolean; next?: string; customerFlow?: boolean; linkCurrentAccount?: boolean; staffAccess?: {kind:'invite'|'recovery';code:string}
   /** Inside the menu's sign-in popup (a same-origin frame): no full-screen page, no card border; the popup is the card. */
   embedded?: boolean
   /** The restaurant the guest signs in from (embedded customer sign-in): its look, country and language. */
   brand?: GuestBrand | null
   platformBrand?: PublicPlatformBrand
+  playReviewAvailable?: boolean
+  playMode?: boolean
 }) {
   const { t, href: platformHref, locale } = usePublicLocale()
   const href = (path: string) => {
@@ -337,7 +342,7 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
             ? <PlatformSignature tone="ivory" className="mx-auto mb-1" />
             : <DeliveryImage src={platformLogoUrl(platformLogo)} width={48} height={48} sizes="48px" alt="Xprout" className="mx-auto mb-7 size-12 object-contain" />}
           {/* One door for both: a new phone goes on to create its restaurant (/onboarding). */}
-          <h1 id="identity-title" className="text-[15px] font-medium leading-6 text-[#F3EFE5]/80">{sent ? t('Enter the code we sent to {phone}', { phone: phoneLabel(sentPhone) || sentPhone }) : t("Sign in or create your account.")}</h1>
+          <h1 id="identity-title" className="text-[15px] font-medium leading-6 text-[#F3EFE5]/80">{sent ? t('Enter the code we sent to {phone}', { phone: phoneLabel(sentPhone) || sentPhone }) : t(playMode ? "Sign in" : "Sign in or create your account.")}</h1>
         </div>
         {error ? <p role="alert" className="mb-4 rounded-xl border border-[#F3EFE5]/20 bg-[#602021] px-4 py-3 text-[14px] font-medium leading-snug text-[#F3EFE5]">{t(error)}</p> : null}
         {message ? <p role="status" className="mb-4 rounded-xl border border-[#F3EFE5]/20 bg-[#F3EFE5]/10 px-4 py-3 text-[14px] font-medium leading-snug text-[#F3EFE5]">{t(message)}</p> : null}
@@ -373,7 +378,7 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
             className="flex h-12 w-full items-center justify-center gap-3 rounded-full border border-transparent bg-[#F3EFE5] px-4 text-sm font-semibold text-[#283F32] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F3EFE5] disabled:opacity-50">
             <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.74 3.27-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23z"/><path fill="#FBBC05" d="M5.84 14.1A6.6 6.6 0 0 1 5.5 12c0-.73.13-1.44.34-2.1V7.06H2.18A11 11 0 0 0 1 12c0 1.77.43 3.45 1.18 4.94l3.66-2.84z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1A11 11 0 0 0 2.18 7.06l3.66 2.84C6.71 7.31 9.14 5.38 12 5.38z"/></svg>{t("Continue with Google")}</button>
         </> : null}
-        <p className="mt-6 px-4 text-center text-[12px] font-medium leading-relaxed text-[#F3EFE5]/65">{t("By signing in, you agree to the platform terms of use and privacy policy.")}</p>
+        <SignInTerms language={locale} className="mt-6 px-4 text-center text-[12px] font-medium leading-relaxed text-[#F3EFE5]/75" />
       </section>
     </main>
   }
@@ -443,6 +448,8 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
         if (linkCurrentAccount && link) { setConfirmLink({ token, email: googleEmail(token) }); return }
         await complete(token)
       })}>{t("Continue with Google")}</button>
+      {continueToApp && !customerFlow && !staffAccess && !existingAccountLink && !linkCurrentAccount && !signedIn
+        ? <SignInTerms language={locale} className="mt-4 text-xs leading-5 text-zinc-300" /> : null}
       {confirmLink ? <div role="alertdialog" aria-label={t("Confirm Google account")} className="mt-4 space-y-3 rounded-2xl border border-white/15 p-4">
         <p className="text-sm leading-6">{t("Link")}  <strong>{confirmLink.email}</strong>  {t("to your account? Only continue if this is your own Google account.")}</p>
         <button className={button} disabled={busy} onClick={() => void run(async () => { const token = confirmLink.token; setConfirmLink(null); await complete(token) })}>{t("Link this Google account")}</button>
@@ -451,6 +458,8 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
       {!staffAccess && !existingAccountLink && (!continueToApp || signedIn) ? <label className="mt-6 flex items-start gap-3 text-sm leading-5 text-zinc-400">
         <input className="mt-1 accent-primary" type="checkbox" checked={link} onChange={event => setLink(event.target.checked)} disabled={busy} />{t("Link this sign-in method to my existing signed-in account")}</label> : null}
       {!staffAccess && continueToApp && !existingAccountLink ? <Link className="mt-6 block text-sm font-semibold text-zinc-300 underline underline-offset-4" href={href(`/auth/login?action=existing-account-link${customerFlow ? `&flow=customer&from=${encodeURIComponent(next)}${embedded ? '&embed=1' : ''}` : ''}`)}>{t("Have an account with e-mail and password? Enter it once to add your phone")}</Link> : null}
+      {playReviewAvailable && !signedIn && !staffAccess && !existingAccountLink && !linkCurrentAccount ? <Link
+        className="mt-4 block text-sm font-semibold text-zinc-300 underline underline-offset-4" href={href('/auth/play-review')}>{playReviewCopy[locale].title}</Link> : null}
       {continueToApp && linkCurrentAccount ? <Link className="mt-4 block text-sm font-semibold text-zinc-300 underline underline-offset-4"
         href={href(`/auth/login?flow=customer&from=${encodeURIComponent(`/identity?action=link&flow=customer&from=${encodeURIComponent(next)}`)}`)}>{t("Sign in again before linking if your current sign-in is no longer recent")}</Link> : null}
       {continueToApp ? <p className={`mt-4 text-xs leading-5 ${tenantLinkBrand ? 'text-zinc-600' : 'text-zinc-400'}`}>{t("If your account requires recovery or no longer has access to its previous sign-in, contact support for reviewed recovery.")}</p> : null}

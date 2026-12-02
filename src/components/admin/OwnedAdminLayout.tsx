@@ -10,6 +10,7 @@ import { computePrimaryForeground, safeCssColor } from '@/lib/color-utils'
 import AdminSidebar from './AdminSidebar'
 import DashboardShell from './DashboardShell'
 import DemoBanner from '@/components/demo/DemoBanner'
+import { DELETION_PATH } from '@/lib/account-deletion/copy'
 
 export default async function OwnedAdminLayout({ children }: { children: React.ReactNode }) {
   const principal = await getOwnedPrincipal()
@@ -38,6 +39,7 @@ export default async function OwnedAdminLayout({ children }: { children: React.R
         <div className="min-h-0 flex-1"><AdminSidebar tenantName={effective.name} tenantSlug={effective.slug} role={principal.role}
           appName={platform?.app_name ?? BRAND_NAME} logoUrl={platform?.favicon_url} menus={context.menus}
           activeMenuId={active?.id ?? null} capabilities={context.capabilities} chatAvailable={context.chat.available} ownedAuth /></div>
+        {!preview && <a href={DELETION_PATH} className="block px-6 py-3 text-sm text-zinc-300 underline hover:text-white">Request account deletion</a>}
       </div>}>{children}</DashboardShell>
     {!preview && <DemoBanner />}
   </>

@@ -22,6 +22,7 @@ const GLOBAL_PREFIXES = [
   '/onboarding',
   '/privacy',
   '/terms',
+  '/delete-account',
   '/demo',
   '/_next/',
   '/brand/xprout/v1/',

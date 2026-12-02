@@ -7,6 +7,8 @@ import { getClientIp, rateLimit } from '@/lib/rate-limit'
 import { AdminMenuError } from '@/lib/data/admin-menus'
 import { withApi } from '@/lib/observability/with-api'
 import { log } from '@/lib/observability/log'
+import { allowsPlayReviewMutation } from '@/lib/google-play/review-mutations'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,6 +34,8 @@ async function handlePOST(request: Request) {
 
   const tenant = await getTenantBySlug(fields.slug)
   if (!tenant) return json({ error: 'Page not found' }, 404)
+  if (!await allowsPlayReviewMutation(request, tenant.id)) return json({ error: 'Review access is limited to the sample restaurant.' }, 403)
+  if (isPlayReviewTenantId(tenant.id)) return json({ error: 'Contact delivery is unavailable for the sample restaurant.' }, 403)
   try {
     const stored = await storeOwnedSubmission(tenant.id, fields.page, parsed.value, contactEmailFor(tenant.slug))
     if (!stored) return json({ error: 'Page not found' }, 404)

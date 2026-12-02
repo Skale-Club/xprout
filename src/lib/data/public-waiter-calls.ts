@@ -8,7 +8,7 @@ function unique(rows: Record<string, unknown>[]) {
 }
 
 /** Public guest creation only: no staff identity/acknowledgment or Auth writes. */
-export async function createPublicWaiterCall(query: AdminMenuQuery, slug: string, tableId: string, inputReason: unknown, now = new Date()) {
+export async function createPublicWaiterCall(query: AdminMenuQuery, slug: string, tableId: string, inputReason: unknown, now = new Date(), reviewTenantId: string | null = null) {
   const parsedTable = parseTableParam(tableId)
   if (!parsedTable) throw new AdminMenuError(400, 'Unknown table')
   if (!Number.isFinite(now.getTime())) throw new AdminMenuError(503, 'Service information is unavailable')
@@ -16,6 +16,7 @@ export async function createPublicWaiterCall(query: AdminMenuQuery, slug: string
   const tenant = unique((await query(`SELECT id FROM public.tenants WHERE slug=$1 AND is_active=true LIMIT 2 FOR SHARE`, [slug])).rows)
   if (!tenant) throw new AdminMenuError(404, 'Restaurant not found')
   const tenantId = tenant.id
+  if (reviewTenantId && tenantId !== reviewTenantId) throw new AdminMenuError(403, 'Review access is limited to the sample restaurant.')
   const settings = unique((await query(`SELECT orders_enabled,direct_orders_enabled,table_management_enabled
     FROM public.tenant_settings WHERE tenant_id=$1 LIMIT 2 FOR SHARE`, [tenantId])).rows)
   const subscription = unique((await query(`SELECT s.status,p.features FROM public.tenant_subscriptions s

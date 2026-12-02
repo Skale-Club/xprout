@@ -1,0 +1,32 @@
+export const playReviewCopy = {
+  en: {
+    title: 'Google Play reviewer sign-in',
+    description: 'Enter the credentials provided in Play Console to open the sample restaurant.',
+    email: 'Email',
+    password: 'Password',
+    submit: 'Sign in',
+    pending: 'Signing in…',
+    failed: 'Sign-in could not be confirmed. Check the credentials provided in Play Console and try again.',
+    back: 'Back to sign-in',
+  },
+  pt: {
+    title: 'Acesso para revisão no Google Play',
+    description: 'Use as credenciais fornecidas no Play Console para acessar o restaurante de demonstração.',
+    email: 'E-mail',
+    password: 'Senha',
+    submit: 'Entrar',
+    pending: 'Entrando…',
+    failed: 'Não foi possível confirmar o acesso. Confira as credenciais fornecidas no Play Console e tente novamente.',
+    back: 'Voltar ao login',
+  },
+  es: {
+    title: 'Acceso para revisión en Google Play',
+    description: 'Usa las credenciales de Play Console para abrir el restaurante de demostración.',
+    email: 'Correo electrónico',
+    password: 'Contraseña',
+    submit: 'Iniciar sesión',
+    pending: 'Iniciando sesión…',
+    failed: 'No pudimos confirmar tu acceso. Revisa las credenciales de Play Console e inténtalo de nuevo.',
+    back: 'Volver al inicio de sesión',
+  },
+}

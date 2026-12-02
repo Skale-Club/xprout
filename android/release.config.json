@@ -1,0 +1,16 @@
+{
+  "packageId": "com.xprout.app",
+  "siteOrigin": "https://xprout.app",
+  "manifestPath": "/manifest.webmanifest",
+  "appVersionName": "0.1.0",
+  "appVersionCode": 1,
+  "minSdkVersion": 24,
+  "targetSdkVersion": 36,
+  "certificateRoles": {
+    "upload": [
+      "9F:C7:41:6C:46:B3:6D:08:72:F3:B1:50:C4:53:84:51:BB:84:01:02:5A:19:00:4A:88:76:A2:EC:11:2D:47:2A"
+    ],
+    "playAppSigning": []
+  },
+  "startPath": "/dashboard?source=twa"
+}

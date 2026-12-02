@@ -1,6 +1,7 @@
 'use client'
 
 import { BRAND_PRIMARY } from '@/lib/brand'
+import { ReportContent } from '@/components/moderation/ContentSafety'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { MessageCircle, X, Send, Mic, Trash2, Loader2, Check, UtensilsCrossed } from 'lucide-react'
 import type { Product, IngredientModifications } from '@/types/database'
@@ -92,6 +93,7 @@ interface Message {
   id: string
   role: 'user' | 'assistant'
   content: string
+  reportMessageId?: string
   cartItems?: AddedItem[]
   /** Lines of the guest's cart the assistant changed (quantity 0 = removed). */
   cartChanges?: Array<{ name: string; quantity: number }>
@@ -206,10 +208,10 @@ export default function AiChatWidget({ tenantSlug, tenantName, tenantLogoUrl = n
           return
         }
         if (!res.ok) return
-        const data = await res.json() as { messages?: Array<{ role: string; content: string }> }
+        const data = await res.json() as { messages?: Array<{ id?: string; role: string; content: string }> }
         const past: Message[] = (data.messages ?? [])
           .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content)
-          .map((m) => ({ id: crypto.randomUUID(), role: m.role as 'user' | 'assistant', content: m.content }))
+          .map((m) => ({ id: crypto.randomUUID(), role: m.role as 'user' | 'assistant', content: m.content, reportMessageId: m.role === 'assistant' ? m.id : undefined }))
         // Anything sent while the request was in flight stays after the stored turns.
         if (past.length) setMessages((prev) => [...past, ...prev])
       } catch { /* the greeting shows as before */ }
@@ -377,7 +379,7 @@ export default function AiChatWidget({ tenantSlug, tenantName, tenantLogoUrl = n
     const epoch = sessionEpochRef.current
 
     // The stream's done line and an older server's JSON share one shape (fields optional on old servers).
-    type ChatReply = Pick<ChatDonePayload, 'text' | 'remaining_today'> & Partial<Pick<ChatDonePayload, 'cart_items' | 'cart_changes' | 'staff_called'>>
+    type ChatReply = Pick<ChatDonePayload, 'text' | 'remaining_today'> & Partial<Pick<ChatDonePayload, 'cart_items' | 'cart_changes' | 'staff_called' | 'assistant_message_id'>>
     const assistantId = crypto.randomUUID()
     let data: ChatReply
     try {
@@ -493,6 +495,7 @@ export default function AiChatWidget({ tenantSlug, tenantName, tenantLogoUrl = n
       id: assistantId,
       role: 'assistant',
       content: data.text,
+      reportMessageId: data.assistant_message_id,
       cartItems: addedItems.length ? addedItems : undefined,
       cartChanges: changedLines.length ? changedLines : undefined,
       staffCalled: data.staff_called === true ? true : undefined,
@@ -681,6 +684,7 @@ export default function AiChatWidget({ tenantSlug, tenantName, tenantLogoUrl = n
                         <p className="whitespace-pre-wrap">{renderChatText(m.content)}</p>
                       </div>
                     )}
+                    {m.reportMessageId && <ReportContent kind="assistant" target={m.reportMessageId} tenantSlug={tenantSlug} language={locale} />}
                     {m.staffCalled && (
                       <div role="status" className="inline-flex items-center gap-2 rounded-2xl bg-white px-3 py-2 text-[14px] font-semibold text-emerald-700 ring-1 ring-zinc-200">
                         <Check className="size-4" aria-hidden="true" />

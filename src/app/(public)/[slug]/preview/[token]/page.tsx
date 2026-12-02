@@ -56,6 +56,7 @@ export default async function StagingPreviewPage({ params, searchParams }: Props
         initialLanguage={lang}
         initialView={view === 'feed' || view === 'list' ? view : undefined}
         footerBrand={data.footerBrand}
+        reportable={false}
         optionGroupsByProductId={priced.optionGroupsByProductId}
         productIngredientsByProductId={priced.productIngredientsByProductId}
         deliveryZones={[]}

@@ -14,6 +14,8 @@ import { createClient } from '@/lib/supabase/server'
 import SubscriptionClient, { type PlanOption } from './SubscriptionClient'
 import { adminMenusOwned } from '@/lib/data/admin-menus'
 import { readOwnedSubscriptionPage } from '@/lib/data/subscription-billing-runtime'
+import { redirect } from 'next/navigation'
+import { isPlayMode } from '@/lib/google-play/request-context'
 import { subscriptionActor } from '@/lib/billing/subscription-http'
 
 export default async function SubscriptionPage({
@@ -21,6 +23,7 @@ export default async function SubscriptionPage({
 }: {
   searchParams: Promise<{ plan?: string }>
 }) {
+  if (await isPlayMode()) redirect('/dashboard')
   const effective = await getEffectiveTenant()
 
   // Redirect if not authenticated

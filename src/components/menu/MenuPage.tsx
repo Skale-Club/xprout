@@ -1,6 +1,7 @@
 'use client'
 
 import { BRAND_NAME, BRAND_PRIMARY } from '@/lib/brand'
+import { HideMerchant, MerchantVisibilityGate, ReportContent } from '@/components/moderation/ContentSafety'
 import { googleReviewLink } from '@/lib/site/review-link'
 import dynamic from 'next/dynamic'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
@@ -125,6 +126,8 @@ interface Props {
   initialLanguage?: string
   initialView?: 'list' | 'feed'
   footerBrand?: string
+  /** Draft previews retain their menu layout without public reporting. */
+  reportable?: boolean
   /** The restaurant's published website pages that show in the navigation ("More" menu and footer links). */
   pageLinks?: ReadonlyArray<{ slug: string; title: string }>
   navigationLinks?: ReadonlyArray<{ title: string; href: string; kind?: 'menu' | 'branch' }>
@@ -173,7 +176,14 @@ function getTranslatedMenuField(
   return typeof value === 'string' && value.trim() ? value : fallback
 }
 
-export default function MenuPage({ tenant, categories: baseCategories, products: baseProducts, menu = null, location = null, initialLanguage, initialView, footerBrand = BRAND_NAME, pageLinks = [], navigationLinks = [], canonicalBaseUrl, publicNap, optionGroupsByProductId: baseOptionGroups = {}, productIngredientsByProductId = {}, deliveryZones = [], productMediaByProductId = {}, productArModelByProductId = {}, chatAddonEnabled = false, chatAddonAudioEnabled = false, chatAddonTextEnabled = true, chatAddonSuggestionsEnabled = true, chatAddonHistoryEnabled = true, capabilities = NO_CAPABILITIES, table = null, waiterCallTable = null, dishPage }: Props) {
+export default function MenuPage(props: Props) {
+  if (props.reportable === false) return <MenuContents {...props} />
+  return <MerchantVisibilityGate id={props.tenant.id} language={props.initialLanguage}>
+    <MenuContents {...props} />
+  </MerchantVisibilityGate>
+}
+
+function MenuContents({ tenant, categories: baseCategories, products: baseProducts, menu = null, location = null, initialLanguage, initialView, footerBrand = BRAND_NAME, reportable = true, pageLinks = [], navigationLinks = [], canonicalBaseUrl, publicNap, optionGroupsByProductId: baseOptionGroups = {}, productIngredientsByProductId = {}, deliveryZones = [], productMediaByProductId = {}, productArModelByProductId = {}, chatAddonEnabled = false, chatAddonAudioEnabled = false, chatAddonTextEnabled = true, chatAddonSuggestionsEnabled = true, chatAddonHistoryEnabled = true, capabilities = NO_CAPABILITIES, table = null, waiterCallTable = null, dishPage }: Props) {
   const router = useRouter()
   const onDishPage = dishPage !== undefined && dishPage !== null
   const [feedPreview, setFeedPreview] = useState(false)
@@ -1572,6 +1582,11 @@ export default function MenuPage({ tenant, categories: baseCategories, products:
                   </ul>
                 </nav>
               )}
+              {reportable && <div className="mt-4 flex flex-wrap items-start gap-x-4 px-1">
+                {menu?.id && <ReportContent kind="menu" target={menu.id} tenantSlug={tenant.slug} language={localeFor(selectedLanguage)} />}
+                <ReportContent kind="merchant" tenantSlug={tenant.slug} language={localeFor(selectedLanguage)} />
+                <HideMerchant id={tenant.id} language={localeFor(selectedLanguage)} />
+              </div>}
               {shownFooterBrand && (
                 <p className="mt-6 flex items-center gap-1 px-1 text-[12px] text-zinc-500">
                   {copy.poweredBy}

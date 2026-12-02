@@ -11,6 +11,8 @@ import { log } from '@/lib/observability/log'
 import {adminMenusOwned,AdminMenuError} from '@/lib/data/admin-menus'
 import {ingestOwnedPublicAnalytics} from '@/lib/data/public-analytics-runtime'
 import {readNativeAnalyticsBody} from '@/lib/data/public-analytics'
+import { allowsPlayReviewMutation } from '@/lib/google-play/review-mutations'
+import { OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 
 export const runtime = 'nodejs'
 
@@ -70,6 +72,7 @@ async function handlePOST(request: Request) {
     }
 
     const { session, events } = parsed.data
+    if (!await allowsPlayReviewMutation(request, session.tenant_id)) return NextResponse.json({ ok: false }, { status: 403 })
     if(owned)return NextResponse.json(await ingestOwnedPublicAnalytics(parsed.data))
     const service = await createServiceClient()
 
@@ -245,6 +248,7 @@ async function handlePOST(request: Request) {
 
     return NextResponse.json({ ok: true, received: events.length })
   } catch (error) {
+    if (error instanceof OwnedAuthenticationUnavailable) return NextResponse.json({ ok: false }, { status: 503 })
     if(error instanceof AdminMenuError)return NextResponse.json({ok:false},{status:error.status})
     log.error('analytics.ingest_error', { err: error })
     return NextResponse.json({ ok: false }, { status: 500 })

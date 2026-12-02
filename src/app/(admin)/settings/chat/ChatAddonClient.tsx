@@ -31,6 +31,8 @@ interface AbilityAccess {
   waiterCalls: boolean
 }
 
+import { usePlayMode } from '@/lib/google-play/play-mode-context'
+
 export default function ChatAddonClient({ initialSettings, status, abilityAccess, modelLabel }: { initialSettings: any; status: Status; abilityAccess: AbilityAccess; modelLabel: string }) {
   const [form, setForm] = useState<Settings>({
     enabled: initialSettings?.enabled ?? false,
@@ -65,7 +67,8 @@ export default function ChatAddonClient({ initialSettings, status, abilityAccess
     }
   }
 
-  const canPurchase = !status.available
+  const playMode = usePlayMode()
+  const canPurchase = !playMode && !status.available
   const planActive = status.available && !status.overrideApplied && !status.active
 
   return (
@@ -118,7 +121,7 @@ export default function ChatAddonClient({ initialSettings, status, abilityAccess
           <AlertCircle className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
           <div className="text-sm text-blue-900">
             <p className="font-bold">Your plan includes AI Chat.</p>
-            <p>Activate the addon below to start using it.</p>
+            {!playMode && <p>Activate the addon below to start using it.</p>}
           </div>
         </div>
       )}
@@ -154,8 +157,8 @@ export default function ChatAddonClient({ initialSettings, status, abilityAccess
             className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-zinc-50 px-5 py-4 transition-colors hover:bg-zinc-100"
           >
             <span>
-              <span className="block text-sm font-black text-zinc-950">AI key & billing</span>
-              <span className="block text-[11px] text-zinc-500 mt-0.5">Use your own OpenRouter key, or let usage go on your plan invoice.</span>
+              <span className="block text-sm font-black text-zinc-950">{playMode ? 'AI usage' : 'AI key & billing'}</span>
+              <span className="block text-[11px] text-zinc-500 mt-0.5">{playMode ? 'View recorded AI usage.' : 'Use your own OpenRouter key, or let usage go on your plan invoice.'}</span>
             </span>
             <ChevronRight className="w-4 h-4 text-zinc-400" />
           </Link>

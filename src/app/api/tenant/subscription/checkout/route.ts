@@ -24,6 +24,8 @@
  * Requires the plans to have been provisioned via `npm run stripe:setup-plans`.
  */
 import { NextRequest, NextResponse } from 'next/server'
+import { blockedDigitalPurchase, isPlayRequest } from '@/lib/google-play/app-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { stripe } from '@/lib/stripe'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -39,9 +41,11 @@ import {
 } from '@/lib/plan-billing'
 
 async function handlePOST(request: NextRequest) {
+  if (isPlayRequest(request)) return blockedDigitalPurchase()
   if (adminMenusOwned()) return nativeSubscriptionCheckout(request)
   const effective = await getEffectiveTenant()
   if (!effective) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (isPlayReviewTenantId(effective.tenantId)) return blockedDigitalPurchase('review')
   if (effective.role === 'store-staff') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await request.json().catch(() => ({}))

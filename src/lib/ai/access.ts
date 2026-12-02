@@ -20,12 +20,16 @@ import {
   isKeyRejection,
   parseBillingMode,
   planAiAccess,
+  withoutBillableAi,
   type AiBillingMode,
   type AiFeature,
   type KeyChoice,
 } from './billing-rules'
 import { OPENROUTER_BASE_URL, platformOpenRouterKey } from './openrouter'
 import { adminMenusOwned } from '@/lib/data/admin-menus'
+import { isPlayMode } from '@/lib/google-play/request-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
+import { allowPlayReviewAiRequest } from './play-review-budget'
 import { readOwnedPlatformAiRecord, readOwnedTenantAiRecord, recordOwnedTenantAiKeyError, insertOwnedAiUsageRecord } from '@/lib/data/ai-access-runtime'
 
 export interface PlatformAiSettings {
@@ -122,21 +126,25 @@ export interface ResolvedAiAccess {
 }
 
 export async function resolveAiAccess(tenantId: string | null, feature: AiFeature): Promise<ResolvedAiAccess | null> {
-  const [platform, tenant] = await Promise.all([
+  const reviewTenant = tenantId && isPlayReviewTenantId(tenantId) ? tenantId : null
+  const [platform, tenant, playMode] = await Promise.all([
     loadPlatformAiSettings(),
     tenantId ? loadTenantAiSettings(tenantId) : Promise.resolve(null),
+    isPlayMode(),
   ])
-  const plan = planAiAccess({
+  const candidate = planAiAccess({
     feature,
     tenantId,
-    tenantMode: tenant?.mode ?? null,
-    tenantKey: tenant?.key ?? null,
+    tenantMode: reviewTenant ? 'included' : tenant?.mode ?? null,
+    tenantKey: reviewTenant ? null : tenant?.key ?? null,
     tenantMarkupPct: tenant?.markupPct ?? null,
     platformKey: platform.platformKey,
     defaultMode: platform.defaultMode,
     defaultMarkupPct: platform.defaultMarkupPct,
     tenantIsDemo: tenant?.isDemo === true,
   })
+  const restrictCharges = playMode || reviewTenant !== null
+  const plan = restrictCharges ? withoutBillableAi(candidate) : candidate
   if (!plan) return null
   // Per access, so one guest's turn never waits for another guest's stream.
   const pending = new Set<Promise<void>>()
@@ -275,6 +283,14 @@ function withStreamUsage(input: Parameters<typeof fetch>[0], init: Parameters<ty
  */
 export function meteredFetch(meta: UsageMeta, pending?: Set<Promise<void>>): typeof fetch {
   return async (input, init) => {
+    const reviewTenantId = meta.tenantId && isPlayReviewTenantId(meta.tenantId) ? meta.tenantId : null
+    if ((meta.choice.billable && (reviewTenantId || await isPlayMode())) ||
+        (reviewTenantId && meta.choice.keySource !== 'platform')) {
+      return Response.json({ error: 'AI usage is unavailable with this billing configuration.' }, { status: 403 })
+    }
+    if (reviewTenantId && !await allowPlayReviewAiRequest(reviewTenantId)) {
+      return Response.json({ error: 'The review AI usage limit has been reached.' }, { status: 429 })
+    }
     const response = await fetch(input, withStreamUsage(input, init))
     const type = response.headers.get('content-type') ?? ''
     if (response.ok && type.includes('application/json')) {

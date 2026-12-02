@@ -1,3 +1,5 @@
+import { allowsPlayReviewMutation } from '@/lib/google-play/review-mutations'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { isStripeEnabled } from '@/lib/stripe'
@@ -140,6 +142,7 @@ async function handlePOST(request: Request) {
     if (!parsed.success) {
       return NextResponse.json({ error: describeInputError(parsed.error) }, { status: 400 })
     }
+    if (!(await allowsPlayReviewMutation(request, parsed.data.tenant_id))) return NextResponse.json({error:'Use the sample restaurant for review orders'}, {status:403})
     const idempotencyKey = parseIdempotencyKey(request.headers.get('idempotency-key'))
     // Set by checkout once the guest gave an email; used after the transaction commits.
     const afterCommit: { email?: { tenantId: string; orderId: string; requiresPayment: boolean } } = {}
@@ -193,6 +196,7 @@ async function handlePOST(request: Request) {
       //    Stripe configured. If Stripe isn't enabled, fall back to the legacy
       //    "place order, pay in person" behavior.
       const effective = await getEffectiveTenant()
+      if (effective && isPlayReviewTenantId(effective.tenantId) && tenant_id !== effective.tenantId) return NextResponse.json({error:'Use the sample restaurant for review orders'}, {status:403})
       const isStaffOrder = !!effective
         && effective.tenantId === tenant_id
         && (effective.role === 'store-admin' || effective.role === 'store-staff' || effective.role === 'superadmin')

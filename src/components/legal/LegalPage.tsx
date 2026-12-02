@@ -11,6 +11,7 @@ import { publicHref, type PublicLocale } from '@/lib/marketing/public-locale'
  * silently goes blank is worse than one that says it is being prepared.
  */
 import Link from 'next/link'
+import { DELETION_PATH, deletionCopy } from '@/lib/account-deletion/copy'
 import { createServiceClient } from '@/lib/supabase/server'
 import { legalOutline, pickLegalDoc, renderLegalBody, type LegalDoc } from '@/lib/marketing/legal-doc'
 import { platformSettingsOwned } from '@/lib/data/platform-settings'
@@ -72,6 +73,7 @@ export default async function LegalPage({ docKey }: { docKey: LegalKey }) {
           <div className="mk-container">
             <nav aria-label={t('Legal documents')} className="mk-legal-switch">
               {DOCUMENTS.map(item => <Link key={item.key} href={href(item.href)} aria-current={item.key === docKey ? 'page' : undefined}>{t(item.label)}</Link>)}
+              <Link href={href(DELETION_PATH)}>{deletionCopy[locale].title}</Link>
             </nav>
             <h1 className="mk-display mt-8 max-w-3xl">{title}</h1>
             <p className="mk-lead mt-5 max-w-2xl">{t(SUMMARY[docKey])}</p>

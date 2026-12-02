@@ -93,3 +93,15 @@ it('connected account.updated requires matching account/object scope and preserv
   await POST(request(JSON.stringify({ ...envelope, data: { object: { id: envelope.account, charges_enabled: false } } })), undefined)
   expect(state.owned).toHaveBeenCalledWith(expect.objectContaining({ account: envelope.account, livemode: true, type: 'account.updated' }))
 })
+it('ignores a correctly signed connected-account intent before platform order or SaaS effects',async()=>{
+ const raw=JSON.stringify({id:'evt_connected_fixture',type:'payment_intent.succeeded',account:'acct_other',livemode:false,data:{object:{id:'pi_fixture',metadata:{tenant_id:tenant}}}})
+ const response=await POST(request(raw),undefined)
+ expect(await response.json()).toEqual({received:true,skipped:true})
+ expect(state.owned).not.toHaveBeenCalled();expect(state.source).not.toHaveBeenCalled();expect(state.publish).not.toHaveBeenCalled();expect(state.enqueue).not.toHaveBeenCalled()
+})
+it('rejects a signed event from the other payment mode before any business effects',async()=>{
+ vi.stubEnv('STRIPE_SECRET_KEY','sk_live_fixture')
+ const raw=JSON.stringify({id:'evt_wrong_mode',type:'checkout.session.completed',livemode:false,data:{object:{metadata:{tenant_id:tenant,kind:'plan'}}}})
+ expect((await POST(request(raw),undefined)).status).toBe(400)
+ expect(state.owned).not.toHaveBeenCalled();expect(state.source).not.toHaveBeenCalled();expect(state.publish).not.toHaveBeenCalled();expect(state.enqueue).not.toHaveBeenCalled()
+})

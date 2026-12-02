@@ -1,0 +1,19 @@
+{
+  "appName": "Xprout",
+  "packageName": "com.xprout.app",
+  "defaultLocale": "en-US",
+  "additionalLocales": [
+    "pt-BR",
+    "es-419"
+  ],
+  "type": "APP",
+  "distributionPrice": "FREE",
+  "proposedCategory": "BUSINESS",
+  "website": "https://xprout.app",
+  "privacyPolicy": "https://xprout.app/privacy",
+  "accountDeletionUrl": "https://xprout.app/delete-account",
+  "supportEmail": "support@xprout.app",
+  "icon": "store-icon.png",
+  "featureGraphic": "feature-graphic.png",
+  "phoneScreenshots": []
+}

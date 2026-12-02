@@ -53,7 +53,7 @@ it('native route resolves before any source or source-backed plan reader', async
   vi.stubEnv('OWNED_ADMIN_MENUS_ENABLED', 'true'); state.owned.mockResolvedValue({ status: 201, body: { id: callId, repeated: false } })
   const response = await POST(request(), context())
   expect(response.status).toBe(201); expect(await response.json()).toEqual({ id: callId, repeated: false })
-  expect(state.owned).toHaveBeenCalledWith('restaurant', tableId, 'bill'); expect(state.source).not.toHaveBeenCalled()
+  expect(state.owned).toHaveBeenCalledWith('restaurant', tableId, 'bill', null); expect(state.source).not.toHaveBeenCalled()
 })
 it('native rejection never falls back to a source mutation', async () => {
   vi.stubEnv('OWNED_ADMIN_MENUS_ENABLED', 'true'); state.owned.mockRejectedValue(new AdminMenuError(503, 'Service information is unavailable'))

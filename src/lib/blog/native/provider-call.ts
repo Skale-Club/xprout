@@ -8,7 +8,8 @@ import {nativeBlogPhase} from './runtime'
 import {requireNativeBlogFacts} from './generation-data'
 import {prepareNativeBlogCall,recordNativeBlogCall,recordNativeBlogCallFailure,reconcileNativeBlogOperation} from './operations'
 import {NativeBlogDefinitiveError,NativeBlogUnknownOutcomeError,definitiveHttpStatus} from './outcome'
-import type {NativeBlogContext} from './authority'
+import {nativeBlogScope, type NativeBlogContext} from './authority'
+import {admitNativeBlogAiCall} from './play-policy'
 export async function nativeBlogResponseJson(response:Response,maxBytes=25165824):Promise<Record<string,unknown>>{
  if(Number(response.headers.get('content-length')??0)>maxBytes)throw new NativeBlogUnknownOutcomeError('Provider response exceeds the size limit')
  const reader=response.body?.getReader();if(!reader)throw new NativeBlogUnknownOutcomeError('Provider response had no body')
@@ -28,6 +29,7 @@ export function nativeBlogUsage(body:Record<string,unknown>){
  return {costUsd:cost,generationId:typeof body.id==='string'?body.id:null,tokens,inputTokens,outputTokens}
 }
 export async function callNativeBlogAi(input:{context:NativeBlogContext;operationId:string;claimId:string;index:number;settingsDigest:string;choice:KeyChoice;body:Record<string,unknown>;image?:boolean;/** Optional work (the cover): an unknown outcome stays on the call and does not reconcile the whole operation. */optional?:boolean},send:typeof fetch=fetch){
+ await admitNativeBlogAiCall(nativeBlogScope(input.context), input.choice)
  const endpoint=new URL(OPENROUTER_BASE_URL+'/chat/completions')
  if(endpoint.protocol!=='https:'||endpoint.username||endpoint.password)throw new AdminMenuError(503,'AI provider configuration unavailable')
  const request:Record<string,unknown>={...input.body,usage:{include:true}},model=String(request.model??'')

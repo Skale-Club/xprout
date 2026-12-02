@@ -14,7 +14,7 @@ import { captureSecurityEvent } from '@/lib/observability'
 import { ArrowRight, ChevronLeft } from 'lucide-react'
 import { requireLoginAuthority } from '@/lib/auth/browser-login-authority'
 
-export default function LegacyLogin() {
+export default function LegacyLogin({ playMode = false }: { playMode?: boolean }) {
   const { t, href } = usePublicLocale()
   const [step, setStep] = useState<'email' | 'password'>('email')
   const [googleLoading, setGoogleLoading] = useState(false)
@@ -201,11 +201,11 @@ export default function LegacyLogin() {
           )}
 
           <p className="text-[10px] font-medium text-zinc-400 text-center mt-8 px-4 leading-relaxed">{t("By signing in, you agree to the platform terms of use and privacy policy.")}</p>
-          <div className="mt-8 pt-8 border-t border-white/5 text-center">
+          {!playMode ? <div className="mt-8 pt-8 border-t border-white/5 text-center">
             <p className="text-sm text-zinc-400 font-medium">{t("Don't have an account?")}{' '}
               <a href={href("/auth/register")} className="text-platform-ivory font-black hover:text-primary transition-colors underline underline-offset-4 decoration-white/20 hover:decoration-primary/50">{t("Create one")}</a>
             </p>
-          </div>
+          </div> : null}
         </div>
 
         <p className="text-[10px] font-bold text-zinc-700 text-center mt-8 uppercase tracking-[0.2em]">

@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
+import { PLAY_COOKIE } from '@/lib/google-play/app-context'
+import { GET as chatCheckoutGet, POST as chatCheckoutPost } from '@/app/api/admin/chat-addon/billing/checkout/route'
 import { AdminMenuError } from '@/lib/data/admin-menus'
 const state = vi.hoisted(() => ({ source: vi.fn(), cookie: vi.fn(), effective: vi.fn(), principal: vi.fn(), headers: vi.fn(), super: vi.fn(), read: vi.fn(), page: vi.fn(), superRead: vi.fn(), change: vi.fn(), portal: vi.fn(), queue: vi.fn(), revalidate: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: state.source, createClient: state.cookie }))
@@ -103,4 +105,53 @@ it('oversized streamed JSON and wrong content type refuse before authority, SQL 
   const invalid = new NextRequest('http://localhost/api/tenant/subscription', { method: 'POST', body: '{', headers: { origin: 'http://localhost', 'content-type': 'application/json' } })
   expect((await checkout(invalid, undefined)).status).toBe(400)
   expect(state.effective).not.toHaveBeenCalled(); expect(state.super).not.toHaveBeenCalled(); expect(state.change).not.toHaveBeenCalled(); expect(state.source).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('Play direct digital billing requests refuse before materializing billing in owned mode %s', async (owned) => {
+  vi.stubEnv('OWNED_ADMIN_MENUS_ENABLED', String(owned))
+  const playRequest = (path: string, method: string, headers: Record<string, string>) =>
+    new NextRequest('https://xprout.app' + path, { method, headers })
+  const cases = [
+    [PATCH, '/api/tenant/subscription', 'PATCH', { cookie: PLAY_COOKIE + '=1' }],
+    [checkout, '/api/tenant/subscription/checkout', 'POST', { cookie: PLAY_COOKIE + '=1' }],
+    [portal, '/api/tenant/subscription/portal', 'POST', { referer: 'android-app://com.xprout.app' }],
+    [chatCheckoutGet, '/api/admin/chat-addon/billing/checkout?source=twa', 'GET', {}],
+    [chatCheckoutPost, '/api/admin/chat-addon/billing/checkout', 'POST', { cookie: PLAY_COOKIE + '=1' }],
+  ] as const
+  for (const [handler, path, method, headers] of cases) {
+    const response = await handler(playRequest(path, method, headers), undefined)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'play_purchase_unavailable' })
+  }
+  expect(state.effective).not.toHaveBeenCalled()
+  expect(state.source).not.toHaveBeenCalled()
+  expect(state.change).not.toHaveBeenCalled()
+  expect(state.portal).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('review workspaces refuse digital billing on the web in owned mode %s', async (owned) => {
+  vi.stubEnv('OWNED_ADMIN_MENUS_ENABLED', String(owned))
+  vi.stubEnv('PLAY_REVIEW_TENANT_ID', tenantId)
+  for (const response of [
+    await PATCH(request({ billing_cycle: 'monthly' }), undefined),
+    await checkout(request({}), undefined),
+    await portal(request({}), undefined),
+    await chatCheckoutGet(new Request('http://localhost/api/admin/chat-addon/billing/checkout'), undefined),
+  ]) {
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'play_review_billing_unavailable' })
+  }
+  expect(state.source).not.toHaveBeenCalled()
+  expect(state.change).not.toHaveBeenCalled()
+  expect(state.portal).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('prevents operator billing for the review workspace in owned mode %s', async (owned) => {
+  vi.stubEnv('OWNED_ADMIN_MENUS_ENABLED', String(owned))
+  vi.stubEnv('PLAY_REVIEW_TENANT_ID', tenantId)
+  const response = await superPut(request({ status: 'active' }), { params: Promise.resolve({ id: tenantId }) })
+  expect(response.status).toBe(403)
+  expect(await response.json()).toMatchObject({ code: 'play_review_billing_unavailable' })
+  expect(state.change).not.toHaveBeenCalled()
+  expect(state.source).not.toHaveBeenCalled()
 })

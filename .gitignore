@@ -219,3 +219,12 @@ scratch/
 .worktrees/
 __pycache__/
 *.py[cod]
+
+# Android release artifacts and local signing material
+/.cache/
+*.aab
+*.apk
+*.jks
+*.keystore
+*.p12
+*.pfx

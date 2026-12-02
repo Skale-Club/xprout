@@ -1,3 +1,4 @@
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { createHash } from 'node:crypto'
 import { withOwnedPayments } from '../data/payments-runtime'
 import { assertPayable, PaymentDataError, paymentMoney, type OwnedPaymentRepository, type PaymentSnapshot } from '../data/payments'
@@ -37,6 +38,7 @@ export function intentIdempotencyKey(snapshot:PaymentSnapshot){
 }
 /** Provider requests never hold a DB connection; ambiguous commits are not retried or blindly cancelled. */
 export async function getOwnedPaymentIntent(params:PaymentIntentParams,gateway:OwnedPaymentGateway,access:PaymentAccess=runtimeAccess){
+  if(isPlayReviewTenantId(params.tenantId))throw new PaymentDataError(403,'This sample restaurant accepts sample cash orders only')
   const snapshot=await access.read(repo=>repo.snapshot(params.orderId,params.tenantId))
   assertPayable(snapshot.order)
   if(!snapshot.config.payments||!snapshot.config.stripe)throw new PaymentDataError(403,'Payments not available on current plan')

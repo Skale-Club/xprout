@@ -1,4 +1,5 @@
 import { normalizeRole } from './role-utils'
+import { isPlayReviewUserId, PLAY_REVIEW_TENANT_SLUG, readPlayReviewAuthConfig } from './play-review-config'
 import type { UserRole } from '@/types/database'
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -76,5 +77,11 @@ export async function readOwnedPrincipal(token: string | null,
   if (!token || !OPAQUE_SESSION.test(token)) return null
   const session = await sessions.session(token)
   if (!session) return null
-  return repository.profile(session.userId, session.authenticatedAt)
+  const principal = await repository.profile(session.userId, session.authenticatedAt)
+  if (isPlayReviewUserId(session.userId)) {
+    const review = readPlayReviewAuthConfig()
+    if (!review || principal?.role !== 'store-admin' || principal.tenantId !== review.tenantId ||
+      principal.mustChangePassword || principal.tenant?.slug !== PLAY_REVIEW_TENANT_SLUG || !principal.tenant.is_active) return null
+  }
+  return principal
 }

@@ -39,6 +39,11 @@ export interface AiAccessPlan {
   fallback: KeyChoice | null
 }
 
+export function withoutBillableAi(plan: AiAccessPlan | null): AiAccessPlan | null {
+  if (!plan || plan.primary.billable) return null
+  return { primary: plan.primary, fallback: plan.fallback?.billable ? null : plan.fallback }
+}
+
 export function parseBillingMode(value: unknown): AiBillingMode | null {
   return typeof value === 'string' && (AI_BILLING_MODES as readonly string[]).includes(value) ? (value as AiBillingMode) : null
 }

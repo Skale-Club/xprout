@@ -6,7 +6,7 @@
  */
 export const RESERVED_PATHS = new Set([
   'pricing', 'features', 'about', 'faq', 'blog', 'feed', 'demo', 'help', 'support',
-  'pt', 'en', 'legal', 'privacy', 'terms', 'contact', 'careers',
+  'pt', 'en', 'legal', 'privacy', 'terms', 'delete-account', 'contact', 'careers',
   'auth', 'identity', 'api', 'onboarding', 'dashboard', 'menu', 'settings',
   'overview', 'tenants', 'users', 'admin', 'superadmin', 'audit',
   // O espaço de caminhos é achatado: os grupos de rotas do Next não entram no

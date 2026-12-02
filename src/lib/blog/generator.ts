@@ -25,6 +25,7 @@
 // =============================================================================
 import { BRAND_NAME, BRAND_URL } from '@/lib/brand'
 import { meteredFetch, resolveAiAccess } from '@/lib/ai/access'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import type { KeyChoice } from '@/lib/ai/billing-rules'
 import { OPENROUTER_BASE_URL } from '@/lib/ai/openrouter'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -498,9 +499,10 @@ export async function generateBlogPost(opts: {
   // Which key pays: a blog-specific key (legacy override in blog settings),
   // else the client's AI mode — their key, or ours billed / included — and the
   // platform blog uses the global key (src/lib/ai/billing-rules.ts).
-  const access = settings.openrouter_api_key ? null : await resolveAiAccess(scope, 'blog')
-  const choice: KeyChoice | null = settings.openrouter_api_key
-    ? { apiKey: settings.openrouter_api_key, keySource: scope === null ? 'platform' : 'tenant', billable: false, markupPct: 0 }
+  const overrideKey = isPlayReviewTenantId(scope) ? null : settings.openrouter_api_key
+  const access = overrideKey ? null : await resolveAiAccess(scope, 'blog')
+  const choice: KeyChoice | null = overrideKey
+    ? { apiKey: overrideKey, keySource: scope === null ? 'platform' : 'tenant', billable: false, markupPct: 0 }
     : access?.primary ?? null
   if (!choice) return { status: 'skipped', reason: 'not_configured' }
   const apiKey = choice.apiKey

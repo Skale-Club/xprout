@@ -1,3 +1,4 @@
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { ownedAdminTransaction } from '../data/admin-menus-runtime'
 import { readNativeCrmFacts,claimNativeCrmEffect,completeNativeCrmEffect,reconcileNativeCrmEffect,verifiedNativeCrmResponse,type NativeCrmPayload } from '../data/native-crm-effects'
 import { getIdentityServices } from '../auth/identity-services'
@@ -12,6 +13,7 @@ export async function dispatchNativeCrmEffect(id:string,send:(payload:NativeCrmP
   if(!isXphereEnabled())return {status:'pending',reason:'crm-disabled'}
   const observed=await ownedAdminTransaction(false,query=>readNativeCrmFacts(query,id))
   if(!observed)return {status:'cancelled',reason:'tenant-gone'}
+  if(isPlayReviewTenantId(observed.tenantId))return {status:'pending',reason:'sample-restaurant'}
   if(['delivered','cancelled','failed','reconcile','processing'].includes(observed.status))return {status:observed.status}
   let phone:string|null=null
   if(observed.owner){

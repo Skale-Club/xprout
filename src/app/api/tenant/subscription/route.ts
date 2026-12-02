@@ -7,6 +7,8 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { blockedDigitalPurchase, isPlayRequest } from '@/lib/google-play/app-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { getTenantPlan } from '@/lib/tenant-plan'
 import { isStripeEnabled } from '@/lib/stripe'
@@ -102,6 +104,7 @@ async function handleGET() {
  * (answer: pending: true); a tenant without Stripe billing is updated directly.
  */
 async function handlePATCH(request: NextRequest) {
+  if (isPlayRequest(request)) return blockedDigitalPurchase()
   if (adminMenusOwned()) return nativeSubscriptionCycle(request)
   try {
     const effective = await getEffectiveTenant()
@@ -113,6 +116,7 @@ async function handlePATCH(request: NextRequest) {
     }
 
     const { tenantId } = effective
+    if (isPlayReviewTenantId(tenantId)) return blockedDigitalPurchase('review')
 
     // Parse and validate request body
     const body = await request.json().catch(() => null)

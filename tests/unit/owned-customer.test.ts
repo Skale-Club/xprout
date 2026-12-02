@@ -31,6 +31,19 @@ describe('current phone evidence and owned UUID', () => {
     expect(query.mock.calls[0][1][1]).toBe(uid); expect(query.mock.calls[0][1][0]).not.toBe(token)
   })
 
+  it('does not let the reviewer session act as an independent guest identity', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ ...session, provider: 'password' }] })
+    const metadata = vi.fn()
+    expect(await readOwnedCustomer(actor, token, query, metadata)).toBeNull()
+    query.mockClear()
+    vi.stubEnv('PLAY_REVIEW_AUTH_USER_ID', uid)
+    try {
+      expect(await readOwnedCustomer(actor, token, query, metadata)).toBeNull()
+      expect(query).not.toHaveBeenCalled()
+      expect(metadata).not.toHaveBeenCalled()
+    } finally { vi.unstubAllEnvs() }
+  })
+
   it('reads the current number on each request and never inherits the previous number', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [session] })
     const metadata = vi.fn().mockResolvedValueOnce({ disabled: false,validSince: 0,phoneE164: phone }).mockResolvedValueOnce({ disabled: false,validSince: 0,phoneE164: changed })

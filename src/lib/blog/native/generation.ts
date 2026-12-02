@@ -16,12 +16,14 @@ import {reserveNativeBlogOperation,claimNativeBlogOperation,prepareNativeBlogCal
 import {NativeBlogDefinitiveError,NativeBlogUnknownOutcomeError} from './outcome'
 import {nativeBlogScope,lockNativeBlogScope,type NativeBlogContext} from './authority'
 import {callNativeBlogAi} from './provider-call'
+import {assertNativeBlogPaymentPolicy} from './play-policy'
 import {reserveNativeDraftNotification,dispatchNativeDraftNotification,drainNativeDraftNotifications} from './telegram'
 export async function generateNativeBlogPost(context:NativeBlogContext,input:{trigger:'cron'|'manual';requestKey:string},send:typeof fetch=fetch):Promise<GenerationResult>{
  const now=new Date(),scope=nativeBlogScope(context),facts=await nativeBlogPhase(context,false,(query,current)=>readNativeBlogGenerationFacts(query,current))
  if(!facts)return {status:'skipped',reason:'no_settings'}
  const {settings,choice}=facts
  if(!choice)return {status:'skipped',reason:'not_configured'}
+ await assertNativeBlogPaymentPolicy(scope, choice)
  if(settings.image_model?.trim())getNativeStorageClient()
  if(input.trigger==='cron'){
   if(!settings.enabled)return {status:'skipped',reason:'disabled'}

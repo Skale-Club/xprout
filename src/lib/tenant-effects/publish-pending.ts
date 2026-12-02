@@ -1,3 +1,4 @@
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { ownedAdminTransaction } from '../data/admin-menus-runtime'
 import { tenantEffectsSelected } from '../data/tenant-effect-authority-runtime'
 import { UUID } from '../auth/owned-principal'
@@ -7,6 +8,7 @@ import { requireNativeQueue,publishNativeTenantWork } from './queue'
  * Only a previously committed native intention is published. A queue failure
  * leaves it pending and cannot turn a successful financial mutation into 503. */
 export async function publishPendingNativeTenantEffects(tenantId:string):Promise<{queued:boolean;effectId?:string}> {
+  if(isPlayReviewTenantId(tenantId))return {queued:false}
   if(!tenantEffectsSelected() || !UUID.test(tenantId))return {queued:false}
   try{
     requireNativeQueue('crm')

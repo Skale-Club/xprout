@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import type { VerifiedGoogleIdentity } from './google-identity'
+import type { VerifiedGoogleIdentity, VerifiedPlayReviewIdentity } from './google-identity'
+import { isPlayReviewUserId, PLAY_REVIEW_TENANT_SLUG, readPlayReviewAuthConfig } from './play-review-config'
 import { assertProviderAccountActive, type ProviderAccountStatusReader, type ProviderIdentity } from './provider-account-status'
 import { requireCurrentPhone, type CustomerAccountStatus } from './google-customer-account'
 
@@ -56,7 +57,7 @@ export class IdentityStore {
     return result.rowCount === 1
   }
 
-  private async verifyActive(identity: VerifiedGoogleIdentity, recent: boolean): Promise<void> {
+  private async verifyActive(identity: VerifiedGoogleIdentity | VerifiedPlayReviewIdentity, recent: boolean): Promise<void> {
     const age = Date.now() / 1000 - identity.authenticatedAt
     if (!Number.isSafeInteger(identity.authenticatedAt) || identity.authenticatedAt <= 0
       || age < -5 || (recent && age > 300)) throw new Error('Recent authentication required')
@@ -98,6 +99,7 @@ export class IdentityStore {
   }
 
   async bind(identity: VerifiedGoogleIdentity, userId: string, proof: BindingProof): Promise<void> {
+    if (isPlayReviewUserId(userId)) throw new Error('Account linking unavailable')
     await this.verifyActive(identity, true)
     if (proof === 'phone-match') {
       if (identity.provider !== 'phone' || !identity.phone || !this.customerAccount) throw new Error('Independent phone proof required')
@@ -107,7 +109,8 @@ export class IdentityStore {
       // One lock per provider identity, even when two different app accounts
       // try the first association concurrently. Lock releases on rollback too.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([identity.projectId, identity.subject])])
-      const account = await client.query('SELECT id FROM public.app_accounts WHERE id=$1 AND disabled_at IS NULL FOR UPDATE', [userId])
+      const account = await client.query(`SELECT id FROM public.app_accounts WHERE id=$1 AND disabled_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM public.app_identity_bindings WHERE user_id=$1 AND provider='password') FOR UPDATE`, [userId])
       if (!account.rowCount) throw new Error('Account unavailable')
       if (proof === 'google-subject') {
         if (identity.provider !== 'google.com' || !identity.googleSubject) throw new Error('Google subject required')
@@ -121,7 +124,7 @@ export class IdentityStore {
       }
       const bound = await client.query<{ user_id: string; disabled_at: Date | null; provider: string }>('SELECT user_id,disabled_at,provider FROM public.app_identity_bindings WHERE project_id=$1 AND subject=$2 FOR UPDATE', [identity.projectId, identity.subject])
       if (bound.rows[0] && bound.rows[0].user_id !== userId) throw new Error('Identity already belongs to another account')
-      if (bound.rows[0]?.disabled_at) throw new Error('Identity binding unavailable')
+      if (bound.rows[0]?.disabled_at || bound.rows[0]?.provider === 'password') throw new Error('Identity binding unavailable')
       if (bound.rows[0]?.provider === 'google.com' && identity.provider === 'phone') {
         // The caller has independently proved this exact app UID through an
         // owned/source session. A fresh phone token plus current Google account
@@ -139,18 +142,56 @@ export class IdentityStore {
     })
   }
 
-  async createSession(identity: VerifiedGoogleIdentity): Promise<{ token: string; expiresAt: Date }> {
+  private async reviewAccount(
+    database: Pick<Pool, 'query'>,
+    identity: ProviderIdentity,
+    userId?: string,
+    lock = false,
+  ) {
+    const review = readPlayReviewAuthConfig()
+    if (!review || identity.projectId !== review.projectId || identity.subject !== review.subject ||
+      (userId !== undefined && userId !== review.userId)) return null
+    const result = await database.query<{ id: string; session_version: number }>(
+      `SELECT a.id,a.session_version FROM public.app_accounts a
+       JOIN public.app_identity_bindings b ON b.user_id=a.id
+       JOIN public.profiles p ON p.id=a.id
+       JOIN public.tenants t ON t.id=p.tenant_id
+       WHERE a.id=$1 AND b.project_id=$2 AND b.subject=$3 AND b.provider='password'
+         AND b.binding_proof='operator-recovery' AND a.disabled_at IS NULL AND b.disabled_at IS NULL
+         AND p.role='store-admin' AND p.must_change_password IS FALSE
+         AND t.id=$4 AND t.slug=$5 AND t.is_active IS TRUE AND t.is_demo IS TRUE
+         AND NOT EXISTS (SELECT 1 FROM public.app_identity_bindings other
+           WHERE other.user_id=a.id AND (other.project_id,other.subject)<>($2,$3))
+       ${lock ? 'FOR UPDATE OF a,b FOR SHARE OF p,t' : ''}`,
+      [review.userId, review.projectId, review.subject, review.tenantId, PLAY_REVIEW_TENANT_SLUG])
+    return result.rows[0] ?? null
+  }
+
+  createSession(identity: VerifiedGoogleIdentity): Promise<{ token: string; expiresAt: Date }> {
+    return this.issueSession(identity)
+  }
+
+  async createPlayReviewSession(identity: VerifiedPlayReviewIdentity): Promise<{ token: string; expiresAt: Date }> {
+    const review = readPlayReviewAuthConfig()
+    if (!review || identity.provider !== 'password' || identity.email !== review.email ||
+      identity.projectId !== review.projectId || identity.subject !== review.subject) throw new Error('Reviewer sign-in unavailable')
+    return this.issueSession(identity)
+  }
+
+  private async issueSession(identity: VerifiedGoogleIdentity | VerifiedPlayReviewIdentity) {
     await this.verifyActive(identity, true)
     const token = randomBytes(32).toString('base64url')
     const expiresAt = new Date(Date.now() + SESSION_MS)
     await transaction(this.pool, async client => {
-      const owner = await client.query<{ id: string; session_version: number }>(
-        `SELECT a.id,a.session_version FROM public.app_accounts a
-         JOIN public.app_identity_bindings b ON b.user_id=a.id
-         WHERE b.project_id=$1 AND b.subject=$2 AND b.disabled_at IS NULL AND a.disabled_at IS NULL FOR UPDATE OF a,b`,
-        [identity.projectId, identity.subject])
-      const account = owner.rows[0]
-      if (!account) throw new Error('Account unavailable')
+      const account = identity.provider === 'password'
+        ? await this.reviewAccount(client, identity, undefined, true)
+        : (await client.query<{ id: string; session_version: number; provider: string }>(
+          `SELECT a.id,a.session_version,b.provider FROM public.app_accounts a
+           JOIN public.app_identity_bindings b ON b.user_id=a.id
+           WHERE b.project_id=$1 AND b.subject=$2 AND b.disabled_at IS NULL AND a.disabled_at IS NULL FOR UPDATE OF a,b`,
+          [identity.projectId, identity.subject])).rows[0]
+      if (!account || (identity.provider !== 'password' &&
+        (isPlayReviewUserId(account.id) || ('provider' in account && account.provider === 'password')))) throw new Error('Account unavailable')
       await client.query(
         `INSERT INTO public.app_sessions(token_hash,user_id,session_version,authenticated_at,expires_at,project_id,subject)
          VALUES($1,$2,$3,$4,$5,$6,$7)`,
@@ -161,14 +202,18 @@ export class IdentityStore {
 
   async session(token: string): Promise<{ userId: string; authenticatedAt: Date } | null> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null
-    const result = await this.pool.query<{ user_id: string; authenticated_at: Date; project_id: string; subject: string }>(
-      `SELECT s.user_id,s.authenticated_at,s.project_id,s.subject FROM public.app_sessions s JOIN public.app_accounts a ON a.id=s.user_id
+    const result = await this.pool.query<{ user_id: string; authenticated_at: Date; project_id: string; subject: string; provider: string }>(
+      `SELECT s.user_id,s.authenticated_at,s.project_id,s.subject,b.provider FROM public.app_sessions s JOIN public.app_accounts a ON a.id=s.user_id
        JOIN public.app_identity_bindings b ON b.project_id=s.project_id AND b.subject=s.subject AND b.user_id=s.user_id
        WHERE s.token_hash=$1 AND s.expires_at>now() AND a.disabled_at IS NULL AND s.session_version=a.session_version
          AND b.disabled_at IS NULL`, [digest(token)])
     const row = result.rows[0]
     if (!row) return null
-    assertProviderAccountActive(await this.readProviderStatus({ projectId: row.project_id, subject: row.subject }), Math.floor(row.authenticated_at.getTime() / 1000))
+    const identity = { projectId: row.project_id, subject: row.subject }
+    if (row.provider === 'password' || isPlayReviewUserId(row.user_id)) {
+      if (row.provider !== 'password' || !await this.reviewAccount(this.pool, identity, row.user_id)) return null
+    }
+    assertProviderAccountActive(await this.readProviderStatus(identity), Math.floor(row.authenticated_at.getTime() / 1000))
     return { userId: row.user_id, authenticatedAt: row.authenticated_at }
   }
 

@@ -115,7 +115,7 @@ export async function readPublicChatTurn(query: AdminMenuQuery, slug: string, co
   const canAddToCart = resolveOrderingMode(settingsRow, capabilities) === 'cart'
   const used = await countPublicChatMessages(query, tenant.id, conversation.phone_hash, now)
   const catalog = await readPublicChatCatalog(query, tenant.id, settingsRow.currency ?? null, requestedMenu)
-  const history = await rows<{ role: string; content: string }>(query, `SELECT m.role,m.content FROM public.chat_messages m JOIN public.chat_conversations c ON c.id=m.conversation_id WHERE m.conversation_id=$1 AND c.tenant_id=$2 ORDER BY m.created_at DESC LIMIT ${HISTORY_LIMIT}`, [conversation.id, tenant.id], HISTORY_LIMIT)
+  const history = await rows<{ id: string; role: string; content: string }>(query, `SELECT m.id,m.role,m.content FROM public.chat_messages m JOIN public.chat_conversations c ON c.id=m.conversation_id WHERE m.conversation_id=$1 AND c.tenant_id=$2 ORDER BY m.created_at DESC LIMIT ${HISTORY_LIMIT}`, [conversation.id, tenant.id], HISTORY_LIMIT)
   const locations = await rows<ChatLocation>(query, `SELECT id,name,address,city,region,postal_code,country,phone,business_hours FROM public.locations WHERE tenant_id=$1 AND is_active=true ORDER BY name LIMIT 101`, [tenant.id], 100)
   const zones = capabilities.delivery ? await rows<{ name: string; fee_cents: number }>(query, `SELECT name,fee_cents FROM public.delivery_zones WHERE tenant_id=$1 AND is_active=true ORDER BY name LIMIT 1001`, [tenant.id], 1000) : []
   const connections = canAddToCart && capabilities.plan.stripe ? await rows<Row>(query, 'SELECT stripe_account_id FROM public.stripe_connections WHERE tenant_id=$1 AND is_active=true LIMIT 2', [tenant.id], 2) : []
@@ -126,7 +126,7 @@ export async function readPublicChatHistory(query: AdminMenuQuery, slug: string,
   const { tenant, conversation, configuration } = await admission(query, slug, conversationId, guestPhone)
   // A shared tablet: nothing from an earlier session is ever handed back.
   if (!switchOn(configuration.history_enabled)) return []
-  return rows<{ role: string; content: string }>(query, `SELECT m.role,m.content FROM public.chat_messages m JOIN public.chat_conversations c ON c.id=m.conversation_id WHERE m.conversation_id=$1 AND c.tenant_id=$2 ORDER BY m.created_at DESC LIMIT ${HISTORY_LIMIT}`, [conversation.id, tenant.id], HISTORY_LIMIT)
+  return rows<{ id: string; role: string; content: string }>(query, `SELECT m.id,m.role,m.content FROM public.chat_messages m JOIN public.chat_conversations c ON c.id=m.conversation_id WHERE m.conversation_id=$1 AND c.tenant_id=$2 ORDER BY m.created_at DESC LIMIT ${HISTORY_LIMIT}`, [conversation.id, tenant.id], HISTORY_LIMIT)
 }
 export async function readPublicChatAudio(query: AdminMenuQuery, slug: string, conversationId: string, guestPhone: string | null) {
   const result = await admission(query, slug, conversationId, guestPhone, true)
@@ -145,8 +145,12 @@ export async function savePublicChatTurn(query: AdminMenuQuery, input: { slug: s
   const used = await countPublicChatMessages(query, current.tenant.id, current.conversation.phone_hash, now)
   if (used >= current.limit) throw new ChatLimitError(current.limit, used)
   const timestamp = now.toISOString(), assistantTime = new Date(now.getTime() + 1).toISOString()
-  await query(`INSERT INTO public.chat_messages(conversation_id,role,content,created_at,tokens_used) VALUES($1,'user',$2,$3,NULL),($1,'assistant',$4,$5,$6)`, [current.conversation.id, input.user, timestamp, input.assistant, assistantTime, input.tokens])
+  const messages = await query(`INSERT INTO public.chat_messages(conversation_id,role,content,created_at,tokens_used)
+    VALUES($1,'user',$2,$3,NULL),($1,'assistant',$4,$5,$6) RETURNING id,role`,
+  [current.conversation.id, input.user, timestamp, input.assistant, assistantTime, input.tokens])
+  const assistantId = messages.rows.find(row => row.role === 'assistant')?.id
+  if (typeof assistantId !== 'string') throw new AdminMenuError(503, 'Conversation is unavailable')
   const updated = await query(`UPDATE public.chat_conversations SET last_message_at=GREATEST(last_message_at,$3),message_count=COALESCE(message_count,0)+2 WHERE id=$1 AND tenant_id=$2 RETURNING id`, [current.conversation.id, current.tenant.id, assistantTime])
   if (updated.rows.length !== 1) throw new AdminMenuError(503, 'Conversation is unavailable')
-  return { remaining_today: Math.max(0, current.limit - used - 1) }
+  return { remaining_today: Math.max(0, current.limit - used - 1), assistant_message_id: assistantId }
 }

@@ -2,6 +2,7 @@ import type { VerifiedGoogleIdentity } from './google-identity'
 import { RegistrationConflict, type RegistrationKind } from './native-registration'
 import { AdminMenuError } from '../data/admin-menus'
 import { resolveLogin, type AccountRef } from './identity-policy'
+import { isPlayReviewUserId } from './play-review-config'
 
 const OPAQUE = /^[A-Za-z0-9_-]{43}$/
 const BODY_LIMIT = 20_000
@@ -16,6 +17,8 @@ export interface IdentityHttpDependencies {
   legacyOwner: (token: string, signal?: AbortSignal) => Promise<string | null>
   legacyPasswordOwner?: (email: unknown, password: unknown, signal?: AbortSignal) => Promise<string | null>
   eligibleOwner?: (userId: string) => Promise<boolean>
+  playReviewConfig?: () => Promise<IdentityHttpDependencies['config'] | null>
+  playReviewLogin?: (token: string) => Promise<{ token: string; expiresAt: Date } | null>
   register?: (identity: VerifiedGoogleIdentity, name: string, kind: RegistrationKind) => Promise<{ token: string; expiresAt: Date }>
   completeStaffAccess?: (identity: VerifiedGoogleIdentity, code: string, kind: 'invite'|'recovery') => Promise<{ token:string; expiresAt:Date }>
   store: {
@@ -97,13 +100,27 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
     return age >= -5_000 && age <= 300_000
   }
 
+  const rotateSession = async (request: Request, next: { token: string; expiresAt: Date }) => {
+    try {
+      const old = cookie(request, sessionName)
+      if (old && OPAQUE.test(old)) await deps.store.logout(old)
+      const response = reply({ authenticated: true })
+      setCookie(response, sessionName, next.token, Math.max(0, Math.floor((next.expiresAt.getTime() - Date.now()) / 1000)))
+      setCookie(response, challengeName, '', 0)
+      return response
+    } catch {
+      await deps.store.logout(next.token).catch(() => {})
+      throw new Error('Session rotation failed')
+    }
+  }
+
   return async (request: Request, operation: string): Promise<Response> => {
     if (!deps.enabled()) return reply({ message: 'Not found' }, 404)
     if (request.headers.get('host')?.toLowerCase() !== origin.host.toLowerCase()) return reply({ message: 'Not found' }, 404)
-    const method = ['config', 'session'].includes(operation) ? 'GET' : 'POST'
+    const method = ['config', 'session', 'play-review-config'].includes(operation) ? 'GET' : 'POST'
     const registration = operation === 'register-customer' || operation === 'register-business'
     const staffAccess = operation === 'accept-staff-invite' || operation === 'recover-staff'
-    if (!['config', 'session', 'challenge', 'login', 'link', 'existing-account-link', 'logout', 'revoke-all'].includes(operation) && !registration && !staffAccess) return reply({ message: 'Not found' }, 404)
+    if (!['config', 'session', 'challenge', 'login', 'link', 'existing-account-link', 'logout', 'revoke-all', 'play-review-config', 'play-review-login'].includes(operation) && !registration && !staffAccess) return reply({ message: 'Not found' }, 404)
     if (registration && !deps.register) return reply({ message: 'Registration is temporarily unavailable.' }, 503)
     if (staffAccess && !deps.completeStaffAccess) return reply({ message:'Staff access is unavailable.' },503)
     if (request.method !== method) return reply({ message: 'Method not allowed' }, 405)
@@ -112,6 +129,11 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
     try {
       if (!(await deps.allowRequest(request))) return reply({ message: 'Too many attempts. Try again later.' }, 429)
       if (operation === 'config') { await deps.verifyConfig(); return reply(deps.config) }
+      if (operation === 'play-review-config') {
+        const config = await deps.playReviewConfig?.()
+        return config ? reply({ apiKey: config.apiKey, projectId: config.projectId, authDomain: config.authDomain })
+          : reply({ message: 'Not found' }, 404)
+      }
       if (operation === 'session') {
         const principal = await readSession(request)
         return principal ? reply({ authenticated: true }) : reply({ message: 'Authentication required' }, 401)
@@ -141,6 +163,14 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
         return response
       }
       if (typeof body.idToken !== 'string' || !body.idToken || body.idToken.length > 16_384) return reply({ message: 'Verified sign-in required' }, 401)
+      if (operation === 'play-review-login') {
+        if (!deps.playReviewLogin) return reply({ message: 'Not found' }, 404)
+        if (request.headers.has('authorization') || cookiePresent(request, 'preview_tenant_id') || cookiePresent(request, 'xm_demo') ||
+          Object.keys(body).some(key => key !== 'idToken' && key !== 'challenge')) return reply({ message: 'Invalid reviewer sign-in' }, 403)
+        if (!(await claimBrowser(request, body))) return reply({ message: 'Invalid or expired browser challenge.' }, 403)
+        const next = await deps.playReviewLogin(body.idToken)
+        return next ? await rotateSession(request, next) : reply({ message: 'Reviewer sign-in could not be confirmed.' }, 401)
+      }
       let identity: VerifiedGoogleIdentity
       try { identity = await deps.verify(body.idToken) }
       catch { return reply({ message: 'A recent verified phone or Google sign-in is required.' }, 401) }
@@ -182,6 +212,7 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
         if (cookiePresent(request,'preview_tenant_id') || cookiePresent(request,'xm_demo')) return reply({ message: 'Leave preview or demo mode before linking your account.' },403)
         if (request.headers.has('authorization') || Object.keys(body).some(key => !['email','password','idToken','challenge'].includes(key))) return reply({ message: 'Invalid account proof' },400)
         const principal = await readSession(request)
+        if (principal && isPlayReviewUserId(principal.userId)) return reply({ message: 'Account linking unavailable.' }, 403)
         if (cookiePresent(request,sessionName) && (!principal || !recent(principal))) return reply({ message: 'Sign in to your existing account again.' },401)
         if (!(await claimBrowser(request,body))) return reply({ message: 'Invalid or expired browser challenge.' },403)
         const userId = await deps.legacyPasswordOwner(body.email,body.password,request.signal)
@@ -199,6 +230,7 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
         if (cookiePresent(request, 'preview_tenant_id')) return reply({ message: 'Leave the company preview before linking your account.' }, 403)
         const existingToken = cookiePresent(request, sessionName)
         const principal = await readSession(request)
+        if (principal && isPlayReviewUserId(principal.userId)) return reply({ message: 'Account linking unavailable.' }, 403)
         if (existingToken && (!principal || !recent(principal))) return reply({ message: 'Sign in to your existing account again.' }, 401)
         const authorization = request.headers.get('authorization')
         const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null
@@ -233,18 +265,7 @@ export function createIdentityHttp(deps: IdentityHttpDependencies) {
         if (!(await claimBrowser(request, body))) return reply({ message: 'Invalid or expired browser challenge.' }, 403)
         await store.bind(identity, resolution.userId, resolution.proof)
       } else if (!(await claimBrowser(request, body))) return reply({ message: 'Invalid or expired browser challenge.' }, 403)
-      const next = await store.createSession(identity)
-      try {
-        const old = cookie(request, sessionName)
-        if (old && OPAQUE.test(old)) await deps.store.logout(old)
-        const response = reply({ authenticated: true })
-        setCookie(response, sessionName, next.token, Math.max(0, Math.floor((next.expiresAt.getTime() - Date.now()) / 1000)))
-        setCookie(response, challengeName, '', 0)
-        return response
-      } catch {
-        await deps.store.logout(next.token).catch(() => {})
-        throw new Error('Session rotation failed')
-      }
+      return await rotateSession(request, await store.createSession(identity))
     } catch {
       return reply({ message: 'Identity verification is temporarily unavailable.' }, 503)
     }

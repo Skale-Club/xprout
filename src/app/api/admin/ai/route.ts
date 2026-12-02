@@ -6,6 +6,8 @@
  * to the platform default. Margins and modes are set by the superadmin.
  */
 import { NextResponse } from 'next/server'
+import { blockedDigitalPurchase, isPlayRequest } from '@/lib/google-play/app-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { createServiceClient } from '@/lib/supabase/server'
 import { withApi } from '@/lib/observability/with-api'
@@ -56,8 +58,10 @@ async function handleGET() {
 }
 
 async function handlePUT(request: Request) {
+  if (isPlayRequest(request)) return blockedDigitalPurchase()
   const who = await owner()
   if ('error' in who && who.error) return who.error
+  if (isPlayReviewTenantId(who.tenantId)) return blockedDigitalPurchase('review')
   if (adminMenusOwned()) {
     try {
       const context = await adminChatContext(who.effective!)
@@ -85,8 +89,10 @@ async function handlePUT(request: Request) {
 
 /** { action: 'test', api_key? } */
 async function handlePOST(request: Request) {
+  if (isPlayRequest(request)) return blockedDigitalPurchase()
   const who = await owner()
   if ('error' in who && who.error) return who.error
+  if (isPlayReviewTenantId(who.tenantId)) return blockedDigitalPurchase('review')
   if (adminMenusOwned()) {
     try { await assertOwnedAiActor(await adminChatContext(who.effective!)) }
     catch (error) { return adminChatError(error) }

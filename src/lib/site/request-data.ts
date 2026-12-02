@@ -8,7 +8,7 @@ import { normalizeSiteHost, resolveSite, type SiteBrand } from './resolve-site'
 import type { RequestSite } from './request-contract'
 
 const DEFAULT_ID = '00000000-0000-4000-8000-000000000001'
-const GLOBAL = new Set(['api','auth','oauth','identity','checkout','onboarding','staff-access','_next','.well-known','monitoring','privacy','terms','demo'])
+const GLOBAL = new Set(['api','auth','oauth','identity','checkout','onboarding','staff-access','_next','.well-known','monitoring','privacy','terms','delete-account','demo'])
 const MARKETING = new Set(['','pricing','blog','robots.txt','sitemap.xml','sitemaps','llms.txt','manifest.webmanifest','opengraph-image','twitter-image','favicon.ico','icon.png','apple-icon.png','indexnow-key.txt'])
 const DISCOVERY = new Set(['robots.txt','sitemap.xml','sitemaps','llms.txt','manifest.webmanifest','opengraph-image','twitter-image','favicon.ico','icon.png','apple-icon.png','indexnow-key.txt'])
 

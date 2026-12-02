@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { AdminMenuError, type AdminMenuQuery } from './admin-menus'
 import { UUID } from '../auth/owned-principal'
+import { isPlayReviewUserId } from '../auth/play-review-config'
+import { isPlayReviewTenantId } from '../google-play/review-policy'
 import { oauthAuthority, requireMcpAuthority, type NativeAdminAuthority } from '../mcp/data/authority'
 
 export type AccountAdminContext = { actorId: string; tenantId?: string; platformOnly?: boolean } & NativeAdminAuthority
@@ -115,6 +117,9 @@ export async function removeStaffAccount(query: AdminMenuQuery, context: Account
 
 export async function issueStaffAccess(query: AdminMenuQuery, context: AccountAdminContext, recipientId: string, kind: 'invite'|'recovery') {
   await serialize(query); await actor(query,context,false,true)
+  if (isPlayReviewTenantId(context.tenantId) || isPlayReviewUserId(context.actorId) || isPlayReviewUserId(recipientId)) {
+    denied(403,'Staff invite and recovery links are unavailable for the review restaurant')
+  }
   const user = await target(query,recipientId,kind === 'recovery' ? context.tenantId : undefined)
   if (sameId(recipientId,context.actorId)) denied(400,'Choose another account')
   if (kind === 'invite' && (user.role !== 'customer' || user.tenant_id || user.must_change_password)) denied(409,'Invite an independent verified customer account without existing company access')
@@ -141,6 +146,9 @@ export async function completeStaffAccess(query: AdminMenuQuery, proof: StaffPro
   const request = one((await query(`SELECT * FROM public.app_staff_access_codes WHERE token_hash=$1 AND kind=$2 AND recipient_user_id=$3
     AND expires_at>now() AND used_at IS NULL AND revoked_at IS NULL FOR UPDATE`,[accessCodeHash(code),kind,proof.userId])).rows)
   if (!request) denied(409,'This access link is invalid, expired or already used. Sign in if you already accepted it.')
+  if (isPlayReviewTenantId(String(request.tenant_id)) || isPlayReviewUserId(proof.userId)) {
+    denied(403,'Staff invite and recovery links are unavailable for the review restaurant')
+  }
   if (kind === 'recovery' && proof.authenticatedAt*1000 < new Date(String(request.created_at)).getTime()-5000) denied(401,'Verify your phone or Google account again after this reset')
   const current = await target(query,proof.userId)
   if (Number(current.session_version) !== Number(request.expected_session_version)) denied(409,'Account access changed; request a new link')

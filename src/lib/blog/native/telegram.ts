@@ -12,6 +12,13 @@ import {normalizeNativeTelegramIds,nativeBlogAudit} from './admin-data'
 import {reserveNativeBlogOperation,claimNativeBlogOperation,lockNativeBlogOperation,prepareNativeBlogCall,recordNativeBlogCall,finishNativeBlogOperation,reconcileNativeBlogOperation,failNativeBlogOperation,recordNativeBlogCallFailure,expireStaleNativeBlogOperations} from './operations'
 import {NativeBlogDefinitiveError,NativeBlogUnknownOutcomeError,definitiveHttpStatus} from './outcome'
 import {nativeBlogResponseJson} from './provider-call'
+import {isPlayReviewTenantId} from '../../google-play/review-policy'
+function assertReviewTelegramDisabled(scope: string | null): void {
+ if (isPlayReviewTenantId(scope)) {
+  throw new AdminMenuError(403, 'Telegram integration is unavailable for the review restaurant.')
+ }
+}
+
 const decrypt=(value:unknown)=>{if(typeof value!=='string'||!value)return null;try{return decryptApiKey(value)||null}catch{return null}}
 const origin=()=>{const url=new URL(process.env.NEXT_PUBLIC_SITE_URL??BRAND_URL);if(url.protocol!=='https:'||url.username||url.password)throw new AdminMenuError(503,'Public blog URL unavailable');return url.origin}
 const readSettings=async(query:AdminMenuQuery,scope:string|null)=>(await query('SELECT * FROM public.telegram_settings WHERE tenant_id IS NOT DISTINCT FROM $1::uuid',[scope])).rows[0]
@@ -47,7 +54,9 @@ async function closeTelegramOperation(id:string,claimId:string,final:boolean,ind
 }
 export async function saveNativeTelegramSettings(context:NativeBlogContext,input:Record<string,unknown>,key:string,send:typeof fetch=fetch){
  if(context.kind!=='browser')throw new AdminMenuError(403,'Browser administrator required')
- const scope=nativeBlogScope(context),requestDigest=tenantEffectDigest({...input,...('botToken'in input?{botToken:tenantEffectDigest(input.botToken)}:{}),...('approvalsBotToken'in input?{approvalsBotToken:tenantEffectDigest(input.approvalsBotToken)}:{})})
+ const scope = nativeBlogScope(context)
+ assertReviewTelegramDisabled(scope)
+ const requestDigest=tenantEffectDigest({...input,...('botToken'in input?{botToken:tenantEffectDigest(input.botToken)}:{}),...('approvalsBotToken'in input?{approvalsBotToken:tenantEffectDigest(input.approvalsBotToken)}:{})})
  await nativeBlogPhase(context,true,query=>expireStaleNativeBlogOperations(query,scope,'telegram-settings'))
  const op=await nativeBlogPhase(context,true,async(query,current)=>{
   const previous=await readSettings(query,scope),desired:Record<string,unknown>={id:previous?.id??randomUUID(),enabled:previous?.enabled??false,bot_token:previous?.bot_token??null,chat_ids:previous?.chat_ids??[],approvals_enabled:previous?.approvals_enabled??false,approvals_bot_token:previous?.approvals_bot_token??null,approvals_chat_ids:previous?.approvals_chat_ids??[],webhook_secret:previous?.webhook_secret??null}
@@ -95,6 +104,7 @@ export async function saveNativeTelegramSettings(context:NativeBlogContext,input
  }
 }
 export async function checkNativeTelegramWebhook(context:NativeBlogContext,send:typeof fetch=fetch){
+ assertReviewTelegramDisabled(nativeBlogScope(context))
  const row=await nativeBlogPhase(context,false,query=>readSettings(query,nativeBlogScope(context))),digest=settingsDigest(row),token=row?plainToken(row):null
  if(!token)throw new AdminMenuError(400,'No bot configured')
  const response=await callNativeTelegram(token,'getWebhookInfo',{},send)
@@ -104,12 +114,15 @@ export async function checkNativeTelegramWebhook(context:NativeBlogContext,send:
 }
 const escapeHtml=(value:string)=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
 export async function reserveNativeDraftNotification(query:AdminMenuQuery,context:NativeBlogContext,draft:{postId:string;title:string;excerpt:string|null;pillarLabel:string}){
- const row=await readSettings(query,nativeBlogScope(context))
+ const scope = nativeBlogScope(context)
+ if (isPlayReviewTenantId(scope)) return null
+ const row=await readSettings(query,scope)
  if(row?.enabled!==true||row.approvals_enabled!==true)return null
  return reserveNativeBlogOperation(query,context,'telegram-send',`draft:${draft.postId}`,{...draft})
 }
 export async function dispatchNativeDraftNotification(context:NativeBlogContext,id:string,send:typeof fetch=fetch){
  const scope=nativeBlogScope(context)
+ if (isPlayReviewTenantId(scope)) return {status:'skipped'}
  const reserved=await nativeBlogPhase(context,true,async(query,current)=>({op:await lockNativeBlogOperation(query,current,id),settings:await readSettings(query,scope),tenant:await requireNativeBlogContext(query,current)}))
  if(reserved.op.status!=='reserved')return {status:reserved.op.status}
  const settings=reserved.settings,token=settings?plainToken(settings):null
@@ -142,6 +155,7 @@ export async function dispatchNativeDraftNotification(context:NativeBlogContext,
 }
 export async function dispatchNativeTelegramAck(context:NativeBlogContext,id:string,send:typeof fetch=fetch){
  const scope=nativeBlogScope(context)
+ if (isPlayReviewTenantId(scope)) return {status:'skipped'}
  const reserved=await nativeBlogPhase(context,true,async(query,current)=>({op:await lockNativeBlogOperation(query,current,id),settings:await readSettings(query,scope)}))
  if(reserved.op.status!=='reserved')return {status:reserved.op.status}
  const token=reserved.settings?plainToken(reserved.settings):null
@@ -163,6 +177,7 @@ export async function dispatchNativeTelegramAck(context:NativeBlogContext,id:str
  * substitutes the tenant's current owner for the actor who created the work. */
 export async function drainNativeDraftNotifications(context:NativeBlogContext,postId?:string){
  const scope=nativeBlogScope(context)
+ if (isPlayReviewTenantId(scope)) return
  const rows=await nativeBlogPhase(context,false,async query=>(await query(`SELECT id,tenant_id,actor_id,actor_session_hash,authenticated_at,actor_project_id,actor_subject FROM public.app_blog_operations
   WHERE tenant_id IS NOT DISTINCT FROM $1::uuid AND kind='telegram-send' AND status='reserved' AND input ? 'postId'
   AND ($2::text IS NULL OR request_key='draft:'||$2) ORDER BY created_at,id LIMIT 20`,[scope,postId??null])).rows)

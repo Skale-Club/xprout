@@ -18,16 +18,25 @@ export async function ownedLoginDestination(next = '/', request: typeof fetch = 
     || result.redirectTo.includes('\\') || /[\u0000-\u001f\u007f]/.test(result.redirectTo)) throw new Error('Your destination could not be confirmed.')
   return result.redirectTo
 }
+async function issueBrowserChallenge(request: typeof fetch): Promise<string> {
+  const result = await post(request, '/api/identity/challenge', {})
+  if (typeof result.challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(result.challenge)) throw new Error('Browser verification could not be confirmed.')
+  return result.challenge
+}
+
+export async function completePlayReviewLogin(idToken: string, request: typeof fetch = fetch) {
+  await requireLoginAuthority('owned', request)
+  const result = await post(request, '/api/identity/play-review-login', { idToken, challenge: await issueBrowserChallenge(request) })
+  if (result?.authenticated !== true) throw new Error('Sign-in could not be confirmed.')
+  return ownedLoginDestination('/', request)
+}
+
 /** Native path only: an owned denial never initializes or falls back to legacy Auth. */
 export async function completeOwnedLogin(idToken: string, options: {
   next?: string; link?: boolean; existing?: { email: string; password: string }; customerFlow?: boolean
 } = {}, request: typeof fetch = fetch) {
   await requireLoginAuthority('owned',request)
-  const challenge = async () => {
-    const result = await post(request,'/api/identity/challenge',{})
-    if (typeof result.challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(result.challenge)) throw new Error('Browser verification could not be confirmed.')
-    return result.challenge as string
-  }
+  const challenge = () => issueBrowserChallenge(request)
   if (options.existing) {
     const result = await post(request,'/api/identity/existing-account-link',{ idToken,challenge: await challenge(),...options.existing })
     if (result?.linked !== true) throw new Error('Account linking could not be confirmed.')

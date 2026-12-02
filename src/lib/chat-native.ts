@@ -53,7 +53,7 @@ export async function handleOwnedChatMessage(slug: string, conversationId: strin
     const persist = async (result: ChatAgentResult) => {
       const persisted = await saveOwnedPublicChatTurn({ slug, tenantId: context.tenant.id, conversationId, guestPhone, user: userMessage,
         assistant: assistantTurnForHistory(result.text, result.cartItems, result.cartChanges ?? [], result.staffCalled ?? null), tokens: result.totalTokens, voiceVerified })
-      return { text: result.text, cart_items: result.cartItems, cart_changes: (result.cartChanges ?? []).map(({ line_id, quantity }) => ({ line_id, quantity })), staff_called: result.staffCalled != null, remaining_today: persisted.remaining_today }
+      return { text: result.text, cart_items: result.cartItems, cart_changes: (result.cartChanges ?? []).map(({ line_id, quantity }) => ({ line_id, quantity })), staff_called: result.staffCalled != null, remaining_today: persisted.remaining_today, assistant_message_id: persisted.assistant_message_id }
     }
     const modelId = resolveChatModel(context.configuration.openrouter_model, access.platformChatModel)
     if (stream) {

@@ -1,3 +1,4 @@
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { headers } from 'next/headers'
 import { getIdentityServices } from '../auth/identity-services'
 import { ownedAuthSelected, ownedSessionToken } from '../auth/owned-principal'
@@ -27,6 +28,7 @@ async function actor() {
   if (!token) throw new AdminMenuError(401, 'Sign in again')
   const session = await store.session(token)
   if (!session || session.userId !== context.actorId) throw new AdminMenuError(403, 'Current browser session is required')
+  if (isPlayReviewTenantId(context.tenantId)) throw new AdminMenuError(403, 'This sample restaurant does not connect to live payment accounts')
   return { ...context, sessionHash: createHash('sha256').update(token).digest('hex') }
 }
 export async function startOwnedStripeConnect() {
@@ -36,7 +38,7 @@ export async function startOwnedStripeConnect() {
     if (state.connection) return redirect('already_connected')
     const clientId = process.env.STRIPE_CLIENT_ID
     if (!clientId || !process.env.STRIPE_SECRET_KEY) return NextResponse.json({ error: 'Stripe not configured' }, { status: 500 })
-    const params = new URLSearchParams({ response_type: 'code', client_id: clientId, scope: 'read_write', redirect_uri: `${base()}/api/stripe/connect/callback`, state: signOwnedStripeState(context.actorId, state.tenantId) })
+    const params = new URLSearchParams({ response_type: 'code', client_id: clientId, scope: 'read_write', redirect_uri: `${base()}/api/stripe/connect/callback`, state: signOwnedStripeState(context.actorId, state.tenantId, context.sessionHash) })
     return NextResponse.redirect(new URL(`https://connect.stripe.com/oauth/authorize?${params}`))
   } catch (error) {
     if (error instanceof AdminMenuError && error.status === 401) return NextResponse.redirect(new URL('/auth/login', base()))
@@ -53,7 +55,7 @@ export async function finishOwnedStripeConnect(request: Request) {
     const signed = verifyOwnedStripeState(encoded)
     if (!signed) return redirect('invalid_state')
     const context = await actor()
-    if (context.actorId !== signed.actorId || context.tenantId !== signed.tenantId) return redirect('invalid_state')
+    if (context.actorId !== signed.actorId || context.tenantId !== signed.tenantId || context.sessionHash !== signed.sessionHash) return redirect('invalid_state')
     const before = await readOwnedStripeOwnerState(context)
     if (!before.feature) return redirect('feature_not_available')
     const proof = { nonceHash: signed.nonceHash, codeHash: createHash('sha256').update(code).digest('hex'), expiresAt: signed.expiresAt }

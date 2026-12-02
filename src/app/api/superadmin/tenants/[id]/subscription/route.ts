@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { blockedDigitalPurchase, isPlayRequest } from '@/lib/google-play/app-context'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { createServiceClient } from '@/lib/supabase/server'
 import { assertSuperadmin } from '@/lib/superadmin-auth'
 import { revalidatePath } from 'next/cache'
@@ -61,11 +63,13 @@ async function handleGET(request: Request, { params }: RouteParams) {
 }
 
 async function handlePUT(request: Request, { params }: RouteParams) {
+  if (isPlayRequest(request)) return blockedDigitalPurchase()
   if (adminMenusOwned()) return nativeSuperSubscriptionPut((await params).id, request)
   if (!(await assertSuperadmin())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const { id: tenantId } = await params
+  if (isPlayReviewTenantId(tenantId)) return blockedDigitalPurchase('review')
   const service = await createServiceClient()
 
   let body: {

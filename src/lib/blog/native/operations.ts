@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {AdminMenuError,type AdminMenuQuery} from '../../data/admin-menus'
+import {isPlayReviewTenantId} from '../../google-play/review-policy'
 import {tenantEffectDigest} from '../../data/tenant-effect-operations'
 import {chargeFor,type KeyChoice} from '../../ai/billing-rules'
 import {requireNativeBlogContext,requireNativeBlogActor,nativeBlogScope,lockNativeBlogScope,type NativeBlogContext,type NativeBlogActor} from './authority'
@@ -68,11 +69,14 @@ export async function recordNativeBlogCall(query:AdminMenuQuery,id:string,claimI
  if(row.status==='response'){if(row.response_digest!==digest)throw new AdminMenuError(409,'Blog receipt changed');return}
  if(row.status!=='sending'||JSON.stringify(payload).length>2097152)throw new AdminMenuError(409,'Blog receipt requires review')
  if(row.kind==='ai'&&(!fact||!Number.isFinite(fact.costUsd)||fact.costUsd<0||(fact.tokens!==null&&(!Number.isSafeInteger(fact.tokens)||fact.tokens<0))))throw new AdminMenuError(409,'Actual provider usage required')
- const charge=fact?chargeFor(fact.costUsd,row.billable===true,Number(row.markup_pct)):null
+ const reviewTenant = isPlayReviewTenantId(typeof row.tenant_id === 'string' ? row.tenant_id : null)
+ const billable = !reviewTenant && row.billable === true
+ const markup = reviewTenant ? 0 : row.markup_pct
+ const charge=fact?chargeFor(fact.costUsd,billable,Number(markup)):null
  await query("UPDATE public.app_blog_calls SET status='response',response_digest=$4,response_payload=$5::jsonb,generation_id=$6,cost_usd=$7,charge_usd=$8,token_count=$9,completed_at=clock_timestamp() WHERE operation_id=$1 AND call_index=$2 AND claim_id=$3",[id,index,claimId,digest,JSON.stringify(payload),fact?.generationId??null,fact?.costUsd??null,charge,fact?.tokens??null])
  if(fact){
   await query(`INSERT INTO public.ai_usage_events(tenant_id,feature,model,key_source,billable,cost_usd,markup_pct,charge_usd,generation_id,request_id)
-   VALUES($1,'blog',$2,$3,$4,$5,$6,$7,$8,$9)`,[row.tenant_id,row.model,row.key_source,row.billable,fact.costUsd,row.markup_pct,charge,fact.generationId,`${id}:${index}`])
+   VALUES($1,'blog',$2,$3,$4,$5,$6,$7,$8,$9)`,[row.tenant_id,row.model,row.key_source,billable,fact.costUsd,markup,charge,fact.generationId,`${id}:${index}`])
   await query(`INSERT INTO public.ai_generation_logs(tenant_id,step,provider,model,input_tokens,output_tokens,cost_usd,status)
    VALUES($1,'blog_post','openrouter',$2,$3,$4,$5,'success')`,[row.tenant_id,row.model,fact.inputTokens,fact.outputTokens,fact.costUsd])
  }

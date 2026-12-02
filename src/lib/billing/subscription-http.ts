@@ -16,6 +16,8 @@ import { changeNativeSubscription, nativeSubscriptionPortal } from './subscripti
 import { PlanChangeError } from './plan-change-model'
 import { hasSameOriginAdminMutation } from '../data/admin-display-settings'
 import { tenantAdminBody } from '../admin/owned-tenant-administration-http'
+import { blockedDigitalPurchase } from '../google-play/app-context'
+import { isPlayReviewTenantId } from '../google-play/review-policy'
 
 export async function subscriptionActor(effective?: Awaited<ReturnType<typeof getEffectiveTenant>>): Promise<SubscriptionActor> {
   const value = effective ?? await getEffectiveTenant()
@@ -62,6 +64,7 @@ export async function nativeSubscriptionCycle(request: Request) {
     requireOrigin(request)
     const body = await subscriptionBody(request), context = await subscriptionActor()
     if (context.role !== 'store-admin' && context.role !== 'superadmin') throw new AdminMenuError(403, 'Forbidden')
+    if (isPlayReviewTenantId(context.tenantId)) return blockedDigitalPurchase('review')
     if (body?.billing_cycle !== 'monthly' && body?.billing_cycle !== 'annual') throw new AdminMenuError(400, 'Invalid billing_cycle value')
     const output = await changeNativeSubscription(context, { mode: 'cycle', cycle: body.billing_cycle }, dependencies())
     return NextResponse.json(output.body)
@@ -72,12 +75,18 @@ export async function nativeSubscriptionCheckout(request: Request) {
     requireOrigin(request)
     const body = await subscriptionBody(request), context = await subscriptionActor()
     if (context.role !== 'store-admin' && context.role !== 'superadmin') throw new AdminMenuError(403, 'Forbidden')
+    if (isPlayReviewTenantId(context.tenantId)) return blockedDigitalPurchase('review')
     const output = await changeNativeSubscription(context, { mode: 'checkout', cycle: body?.billing_cycle === 'annual' ? 'annual' : 'monthly', planId: typeof body?.plan_id === 'string' && body.plan_id ? body.plan_id : undefined }, dependencies())
     return NextResponse.json(output.body)
   } catch (error) { return errorResponse(error, true) }
 }
 export async function nativeSubscriptionPortalPost(request: Request) {
-  try { requireOrigin(request); return NextResponse.json(await nativeSubscriptionPortal(await subscriptionActor(), dependencies())) } catch (error) { return errorResponse(error) }
+  try {
+    requireOrigin(request)
+    const context = await subscriptionActor()
+    if (isPlayReviewTenantId(context.tenantId)) return blockedDigitalPurchase('review')
+    return NextResponse.json(await nativeSubscriptionPortal(context, dependencies()))
+  } catch (error) { return errorResponse(error) }
 }
 export async function nativeSuperSubscriptionGet(tenantId: string) {
   try { return NextResponse.json(await readOwnedSuperSubscription(await superActor(tenantId))) } catch (error) { return errorResponse(error) }
@@ -86,6 +95,7 @@ export async function nativeSuperSubscriptionPut(tenantId: string, request: Requ
   try {
     requireOrigin(request)
     const patch = validateSubscriptionPatch(await subscriptionBody(request)), context = await superActor(tenantId)
+    if (isPlayReviewTenantId(context.tenantId)) return blockedDigitalPurchase('review')
     const output = await changeNativeSubscription(context, { mode: 'admin', patch, planId: patch.plan_id, cycle: patch.billing_cycle }, dependencies())
     // The CRM intention committed with the subscription. Cache invalidation
     // cannot turn an already committed billing change into a false 503.

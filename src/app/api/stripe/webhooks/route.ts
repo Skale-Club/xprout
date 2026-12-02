@@ -1,3 +1,4 @@
+import { isConnectedOrderPayment, stripeEventModeMatches } from '@/lib/billing/stripe-event-scope'
 /**
  * POST /api/stripe/webhooks
  *
@@ -77,6 +78,9 @@ async function handlePOST(request: NextRequest) {
       })
       return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
     }
+
+    if (!stripeEventModeMatches(event, process.env.STRIPE_SECRET_KEY)) return NextResponse.json({error:'Event mode mismatch'}, {status:400})
+    if (isConnectedOrderPayment(event)) return NextResponse.json({received:true, skipped:true})
 
     if(paymentsDataOwned()&&['payment_intent.succeeded','payment_intent.payment_failed','payment_intent.canceled'].includes(event.type)) {
       const result=await withOwnedPayments(true,repo=>repo.event({id:event.id,type:event.type,data:{object:event.data.object as IntentFacts}}))

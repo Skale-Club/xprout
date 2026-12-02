@@ -10,6 +10,8 @@ const items = [
   { href: '/overview', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/tenants', label: 'Clients', icon: Building2 },
   { href: '/access-requests', label: 'Access requests', icon: UserCheck },
+  { href: '/admin/account-deletions', label: 'Account deletion', icon: Users },
+  { href: '/admin/content-reports', label: 'Content reports', icon: ClipboardList },
   { href: '/tenants/launch', label: 'Launch checklist', icon: Rocket },
   { href: '/users', label: 'Users', icon: Users },
   { href: '/audit', label: 'Audit trail', icon: History },
