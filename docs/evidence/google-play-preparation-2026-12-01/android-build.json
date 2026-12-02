@@ -20,7 +20,7 @@
   "developerId": "9003252933054961379",
   "playAppId": "4976204207380736633",
   "defaultLocale": "en-US",
-  "playStatus": "Bundle 1 available for internal testing and submitted for production. Play quick checks pending",
+  "playStatus": "Published: production 0.1.0 (1) available on Google Play in Brazil and the United States",
   "playConsoleSnapshot": {
     "internalTesting": {
       "trackId": "4700956019258008663",
@@ -32,20 +32,40 @@
     "production": {
       "trackId": "4697812884764109270",
       "versionCode": 1,
-      "countries": ["BR", "US"],
+      "countries": [
+        "BR",
+        "US"
+      ],
       "rolloutPercent": 100,
       "submittedAtApproximate": "2026-12-02T00:20-05:00",
       "submittedChangeCount": 13,
-      "publishingOverview": "Changes in review",
-      "quickChecks": "running",
+      "publishingOverview": "Last published on December 2, 2026",
+      "quickChecks": "completed; submission 1 Published",
       "managedPublishing": false,
-      "approvalVerified": false,
-      "publicAvailabilityVerified": false
+      "approvalVerified": true,
+      "publicAvailabilityVerified": true,
+      "releasedAt": "2026-12-02T00:28-05:00",
+      "submissionId": 1,
+      "submissionStatus": "Published",
+      "releaseStatus": "Available on Google Play",
+      "publicStoreUrl": "https://play.google.com/store/apps/details?id=com.xprout.app",
+      "verification": "Console submission and production readback; anonymous HTTP 200 with title, developer and Install in BR and US",
+      "publicVerifiedAtUtc": "2026-12-02T05:36:27Z"
     },
     "playInstalledDeviceVerified": false
   },
   "playAppSigningSha256": [
     "3F:69:13:28:7D:0F:79:8D:94:22:39:BB:F4:CF:07:D4:38:84:9D:9C:A3:9E:1D:5F:9F:89:D5:D4:BB:46:1C:25"
   ],
-  "playCertificateSource": "Google Play App signing > Digital Asset Links JSON for com.xprout.app"
+  "playCertificateSource": "Google Play App signing > Digital Asset Links JSON for com.xprout.app",
+  "keystoreRecovery": {
+    "portableLocalRecoveryVerified": true,
+    "copiedKeystoreHashMatches": true,
+    "recoveredCertificateMatchesRelease": true,
+    "passwordVaultAlgorithm": "AES-256-GCM",
+    "recoveryKeyStoredSeparately": true,
+    "ownerSystemAclVerified": true,
+    "externalTransferPerformed": false,
+    "offDeviceRecoveryVerified": false
+  }
 }

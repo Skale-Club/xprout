@@ -1,6 +1,6 @@
 # Xprout Google Play release evidence
 
-Snapshot taken after the production submission on December 2, 2026, Eastern time.
+Publication verified on December 2, 2026, Eastern time. Production version 0.1.0 (1) was released at 00:28 EST (05:28 UTC).
 
 ## Build and Play Console
 
@@ -9,9 +9,9 @@ Package `com.xprout.app` uses version `0.1.0` and version code `1`. The [signed 
 | Track | Version | Observed state |
 | --- | --- | --- |
 | Internal testing `4700956019258008663` | `1 (0.1.0)` | Available from December 1 at 23:53 EST (December 2 at 04:53 UTC) to the one owner tester in **Xprout internal testers**. |
-| Production `4697812884764109270` | `1 (0.1.0)` | Full rollout configured for Brazil and the United States. Play confirmed submission of 13 changes on December 2 at approximately 00:20 EST (05:20 UTC). Publishing overview showed **Changes in review** while the preliminary quick checks were running. |
+| Production `4697812884764109270` | `1 (0.1.0)` | Full rollout configured for Brazil and the United States. Play confirmed submission of 13 changes on December 2 at approximately 00:20 EST (05:20 UTC). Submission 1 is **Published** and the active production release is **Available on Google Play**, released at 00:28 EST (05:28 UTC). |
 
-Managed publishing was off. The submission was awaiting quick checks and handoff to Play's review. Approval and public availability had yet to be verified. Physical-device testing through a Play-installed build was pending. ADB listed no connected devices, and no emulator was launched. [Play Console Publishing overview](https://play.google.com/console/u/0/developers/9003252933054961379/app/4976204207380736633/publishing-overview)
+Managed publishing was off and publication completed automatically. The Console confirmed submission 1 as Published and production as Available on Google Play. The public store page displayed the correct title, developer, six screenshots and Install button. Independent requests without cookies returned HTTP 200 and the title, developer and Install markup in both BR and US. Physical-device testing through a Play-installed build was not performed: ADB listed no connected devices, and no emulator was launched. [Public listing](https://play.google.com/store/apps/details?id=com.xprout.app) · [Submission activity](https://play.google.com/console/u/0/developers/9003252933054961379/app/4976204207380736633/publishing/submission-activity)
 
 Play accepted six phone screenshots and showed the English (United States), Portuguese (Brazil), and Spanish (Latin America) listings ready for review. All 11 App content items were complete. The Business category had `support@xprout.app` and the HTTPS website saved. The adult audience was 18 and over. Ads, Advertising ID, government, and health declarations were negative. The Financial features declaration identified rewards. IARC assigned **12** in Brazil and **Teen** in the United States.
 
@@ -21,10 +21,14 @@ Two restricted App access entries were saved for the merchant and guest. Full re
 
 - Production readback confirmed `a8bf22c0f176b55ed518e6abf50cce3c03a8832f`. Main CI passed 2,387 unit tests, 133 Playwright tests, 36 SEO checks, Lighthouse, and the PostgreSQL gates. [Main CI run](https://github.com/Skale-Club/xprout/actions/runs/46812543069)
 - The owned production schema workflow applied the three migrations for reviewer identity, account deletion, and content reporting. [Schema apply run](https://github.com/Skale-Club/xprout/actions/runs/46811417822)
-- The owner verified normal browser sign-in through the real Google Identity Platform and an Xprout app session for both fixture roles. The guest completed the configured invisible reCAPTCHA without a production configuration change.
+- The release checks verified normal browser sign-in through the real Google Identity Platform and an Xprout app session for both fixture roles. The guest completed the configured invisible reCAPTCHA without a production configuration change.
 - All 58 browser-session smoke checks passed on `a8bf22c0`. They covered readiness, both Digital Asset Links certificates, privacy and deletion pages, merchant menus, products, settings, tables and kitchen display, the sample cash order and idempotent replay, the order transition and guest history, assistant response and reporting, cross-tenant denials, restricted support roles, and blocked Android digital billing. The local readback is `.cache/ops/xprout-live-checks-receipt.json`.
 - The guest used the live text assistant to ask the price of the Harvest grain bowl. It displayed 14 USD and accepted the answer report on the deployed hotfix. A live voice transcription also passed during the earlier `9059ab16` fixture verification. [Earlier main CI run](https://github.com/Skale-Club/xprout/actions/runs/46808906596)
 - Six additional loyalty checks passed after enabling the sample restaurant's program. The fixture earns one point per 500 cents and offers 1,000 cents off at 20 points. The settings and guest Rewards card agreed. Other store settings and the guest's zero balance were preserved. The local readback is `.cache/ops/xprout-loyalty-receipt.json`.
+
+## Remaining device coverage and recommendations
+
+No physical Play installation, toolbar-free TWA, microphone permission, hardware Back or AR hardware claim is made. The published production dashboard recommends checking edge-to-edge behavior, deprecated edge-to-edge APIs and R8 optimization. These are non-blocking recommendations for a subsequent Android maintenance release; no new artifact was substituted after approval.
 
 ## Legal and support
 
@@ -56,3 +60,5 @@ The two 432 × 768 captures are exactly 9:16. The four 422 × 750 captures diffe
 | Guest menu assistant | [xprout-phone-06-assistant.jpg](../../../android/store-listing/screenshots/xprout-phone-06-assistant.jpg) | 432 × 768 | 28,209 | `074feab31950cab6c130c3a37a2e2fef8c62ad798aa1121173be8147caecbf8f` |
 
 The listing tests passed 6 of 6. A separate local check verified the six metadata paths, original and copied SHA-256 digests, full pixel decode, channels, dimensions, ratios, and encoded sizes.
+
+The upload-key recovery copy also passed an independent AES-GCM password recovery and copied-keystore fingerprint check. Both components are protected locally outside Git; no off-device recovery is claimed. The reusable skale-google-play-release skill was updated with this release's reviewer and Console lessons and passed skill-creator validation.

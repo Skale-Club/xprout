@@ -31,3 +31,14 @@ keytool -list -v -storetype PKCS12 -keystore 'C:/path/to/xprout-upload.p12' -ali
 ```
 
 Add the Google Play App Signing certificate SHA-256 to the separate `playAppSigning` role after enrollment. The canonical web route `/.well-known/assetlinks.json` uses the same release configuration. After deploying the association, verify public preflight with `npm run android:check-web` and check the installed internal-track app on a device. Test existing merchant sign-in, blocked digital payment paths and tenant food-order payments separately. The TWA context cookie is only a commerce-mode hint and cannot grant access.
+
+## Upload key recovery
+
+The dedicated upload key has an independently verified local recovery copy in
+%USERPROFILE%/.skaleclub/android/xprout/recovery: the encrypted PKCS12 and an
+AES-256-GCM password vault. Its separate portable recovery key is in the protected
+Xprout credential store. Owner/SYSTEM permissions, exact copied bytes and the
+recovered keystore's public certificate were verified against the signed release.
+Both recovery components are required and stay outside Git. No off-device copy
+or external transfer was performed. The original DPAPI signing credential remains
+the normal build input.
