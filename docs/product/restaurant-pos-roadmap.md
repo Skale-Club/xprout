@@ -37,6 +37,12 @@ The reference printer supports an 80 mm roll and a 72 mm printable area. Browser
 
 Stripe's server-driven Terminal path supports a reader simulator and expects an online connection for card-present payment. Acknowledgement from the reader means the request was received. Verify final PaymentIntent state before showing collection. [Terminal payments](https://docs.stripe.com/terminal/payments/collect-card-payment?terminal-sdk-platform=server-driven) · [Reader testing](https://docs.stripe.com/terminal/references/testing) · [Regional availability](https://docs.stripe.com/terminal/payments/regional)
 
+### US Terminal protocol rehearsal
+
+Run `npx vitest run tests/unit/pos-terminal-sandbox.test.ts` to exercise the installed Stripe SDK against a loopback simulation. The rehearsal covers a fixed USD amount, a simulated reader tied to its configured location, an approved payment, a declined card retried on the same PaymentIntent, a lost reader response and mismatched payment evidence. The adapter accepts simulated test-mode readers and uses fictional data in the rehearsal. Register integration remains pending.
+
+To connect the register, reserve the payment before calling Stripe and persist the attempt, order, amount, reader, location and intent association. Use the same reservation for retries and prevent another tender or a cancellation while the provider outcome is uncertain. Advance the kitchen only after verified capture. Before commercial use, validate the actual sandbox account and connected-account routing, configure provider reconciliation and refunds, and complete a physical reader rehearsal.
+
 Brazilian Pix availability depends on the payment account and merchant category. NFC-e approval, cancellation and the authorized DANFE are independent of cash or Pix collection. São Paulo is an example of a state with its own implementation guidance. [Stripe Pix](https://docs.stripe.com/payments/pix) · [National NFC-e documentation](https://www.nfe.fazenda.gov.br/pOrtaL/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D) · [São Paulo NFC-e](https://portal.fazenda.sp.gov.br/servicos/nfce)
 
 ## Delivery assumptions
