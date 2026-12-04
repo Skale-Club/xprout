@@ -19,7 +19,7 @@ import { CHAT_SWITCH_PROBE_JSON_SQL, presentChatSwitchColumns, switchOn, type Ch
 export type PublicMenuQuery = (text: string, values?: unknown[]) => Promise<{ rows: Array<{ row: unknown }> }>
 type Row = Record<string, unknown>
 type MenuRow = Row & { id: string; slug: string; is_default: boolean }
-type LocationRow = Row & { id: string; menu_id: string | null }
+type LocationRow = Row & { id: string; name: string; slug: string; menu_id: string | null }
 
 // Fixed public projections. New columns and credentials never join the DTO merely
 // because a restored table gained a column. No SELECT *, row_to_json(table), RPC,
@@ -154,15 +154,10 @@ export async function readOwnedPublicMenu(query: PublicMenuQuery, slug: string, 
         'WHERE m.tenant_id=$1 AND m.is_active=true', 'm.position, m.id', 100), [tenantId], 100)
     if (preview !== undefined && menus.length !== 1) return { kind: 'not_found' }
     const locations = preview !== undefined ? [] : await rows<LocationRow>(query, publicSelect('locations', 'l', PUBLIC_MENU_COLUMNS.location,
-      `WHERE l.tenant_id=$1 AND l.is_active=true${menuSlug === undefined ? '' : ' AND l.slug=$2'}`, 'l.created_at, l.id', 100), menuSlug === undefined ? [tenantId] : [tenantId, menuSlug], 100)
+      'WHERE l.tenant_id=$1 AND l.is_active=true', 'l.created_at, l.id', 100), [tenantId], 100)
     // The live-menu condition on every catalog read; a preview's menu is hidden by design.
     const live = preview !== undefined ? '' : ' AND m.is_active=true'
-    if (menuSlug === undefined && locations.length >= 2) {
-      // Match the existing branch-picker projection instead of serializing extra
-      // branch metadata/columns that the picker never requested.
-      return { kind: 'branches', tenant, footerBrand, locations: locations.map(({ id, name, slug, address, city, phone, business_hours }) => ({ id, name, slug, address, city, phone, business_hours })) }
-    }
-    const location = menuSlug === undefined ? null : one(locations)
+    const location = menuSlug === undefined ? null : one(locations.filter(item => item.slug === menuSlug))
     const menu = preview !== undefined ? menus[0] : menuSlug === undefined ? pickDefaultMenu(menus) : pickSectionMenu(menus, menuSlug, location)
     if (menuSlug !== undefined && !location && !menu) return { kind: 'not_found' }
     const subscription = one(await rows<Row>(query,
@@ -172,6 +167,17 @@ export async function readOwnedPublicMenu(query: PublicMenuQuery, slug: string, 
     const features = subscription && ['active', 'trial'].includes(String(subscription.status)) && Array.isArray(subscription.features)
       ? subscription.features.filter((value): value is string => typeof value === 'string') : null
     const capabilities = resolveTenantCapabilities(features, settings)
+    const usesTables = capabilities.guestOrdering || capabilities.waiterCalls
+    const tableLocationReady = usesTables && one(await rows<Row>(query,
+      `SELECT jsonb_build_object('ready', EXISTS (SELECT 1 FROM information_schema.columns
+       WHERE table_schema='public' AND table_name='restaurant_tables' AND column_name='location_id')) AS row`, [], 1))?.ready === true
+    const tableRows = usesTables ? await rows<Row & { id: string; name: string; location_id?: string | null }>(query,
+      `SELECT jsonb_build_object('id', id, 'name', name${tableLocationReady ? ", 'location_id', location_id" : ''}) AS row
+       FROM public.restaurant_tables WHERE tenant_id=$1 AND is_active=true ORDER BY position, id LIMIT 1001`, [tenantId], 1000) : []
+    if (menuSlug === undefined && locations.length >= 2) {
+      return { kind: 'branches', tenant, footerBrand, tables: tableRows, capabilities,
+        locations: locations.map(({ id, name, slug, address, city, phone, business_hours }) => ({ id, name, slug, address, city, phone, business_hours })) }
+    }
     const present = await presentChatSwitchColumns(async columns => {
       const probe = one(await rows<Row>(query, CHAT_SWITCH_PROBE_JSON_SQL, [columns], 1))
       return Array.isArray(probe?.columns) ? probe.columns : []
@@ -181,8 +187,6 @@ export async function readOwnedPublicMenu(query: PublicMenuQuery, slug: string, 
       || (subscription?.chat_addon_override !== false && subscription?.chat_addon_available === true && subscription?.chat_addon_active === true)
     const channels = resolveChatChannels(chatActive && chat?.enabled === true
       ? { audio_enabled: chat.audio_enabled === true, text_enabled: chat.text_enabled === true } : null)
-    const tableRows = await rows<Row & { id: string; name: string }>(query,
-      'SELECT jsonb_build_object(\'id\', id, \'name\', name) AS row FROM public.restaurant_tables WHERE tenant_id=$1 AND is_active=true ORDER BY position, id LIMIT 1001', [tenantId], 1000)
     const zones = capabilities.delivery ? await rows<Row>(query, publicSelect('delivery_zones', 'z', deliveryRulesReady ? `${PUBLIC_MENU_COLUMNS.zone} min_order_cents` : PUBLIC_MENU_COLUMNS.zone,
       'WHERE z.tenant_id=$1 AND z.is_active=true', 'z.created_at, z.id', 1000), [tenantId], 1000) : []
     const categories = menu?.id ? await rows<Row>(query, publicSelect('categories', 'c', PUBLIC_MENU_COLUMNS.category,
@@ -228,7 +232,7 @@ export async function readOwnedPublicMenu(query: PublicMenuQuery, slug: string, 
           'JOIN public.products p ON p.id=ar.product_id AND p.tenant_id=ar.tenant_id WHERE ar.tenant_id=$1 AND p.menu_id=$2 AND p.is_available=true AND ar.product_id=ANY($3::uuid[])', 'ar.product_id', 2000), [tenantId, menu.id, ids], 2000) as unknown as PublicProductArModel[]
       }
     }
-    return { kind: 'menu', tenant, footerBrand, menu, location, categories, products, capabilities,
+    return { kind: 'menu', tenant, footerBrand, menu, location, tableLocations: locations.map(({ id, name, slug }) => ({ id, name, slug })), categories, products, capabilities,
       optionGroupsByProductId: buildOptionGroupsByProductId(groups), productIngredientsByProductId: groupByProductId(ingredients),
       productMediaByProductId: groupByProductId(media), productArModelByProductId: arModelsByProductId(arModels), deliveryZones: zones as unknown as DeliveryZone[],
       chatAddonEnabled: chatActive && chat?.enabled === true && hasAnyChannel(channels), chatAddonAudioEnabled: channels.voice,

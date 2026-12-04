@@ -7,13 +7,32 @@ import { activeCalls, CALL_REASON_LABELS, waitingFor, type WaiterCall } from '@/
 
 // A call is "new" for each tap: id + when it was last called + status.
 const keyOf = (c: WaiterCall) => `${c.id}:${c.last_called_at ?? c.created_at}:${c.status}`
+const WAIT_TIME_PT = new Intl.RelativeTimeFormat('pt-BR', { numeric: 'auto', style: 'short' })
+
+const CALL_COPY = {
+  'en-US': {
+    panel: 'Tables calling',
+    count: (count: number) => count === 1 ? '1 table is calling' : `${count} tables are calling`,
+    reasons: CALL_REASON_LABELS,
+    waiting: waitingFor,
+    acknowledge: 'On my way', acknowledged: 'On the way', done: 'Done',
+  },
+  'pt-BR': {
+    panel: 'Chamados das mesas',
+    count: (count: number) => count === 1 ? '1 mesa está chamando' : `${count} mesas estão chamando`,
+    reasons: { waiter: 'Chamou o garçom', bill: 'Pediu a conta' },
+    waiting: (createdAt: string, now: number) => WAIT_TIME_PT.format(-Math.max(0, Math.floor((now - new Date(createdAt).getTime()) / 60_000)), 'minute'),
+    acknowledge: 'A caminho', acknowledged: 'A caminho', done: 'Concluir',
+  },
+}
 
 /**
  * Live list of tables calling a waiter or asking for the bill (waiter app and
  * orders screen). New calls beep and vibrate; staff mark "On my way" / "Done".
  * Authenticated API polling; tenant and plan access stay on the server.
  */
-export default function WaiterCallsPanel({ tenantId, compact = false }: { tenantId: string; compact?: boolean }) {
+export default function WaiterCallsPanel({ tenantId, compact = false, locale = 'en-US' }: { tenantId: string; compact?: boolean; locale?: keyof typeof CALL_COPY }) {
+  const copy = CALL_COPY[locale]
   const [calls, setCalls] = useState<WaiterCall[]>([])
   const [now, setNow] = useState(() => Date.now())
   const seen = useRef<Set<string>>(new Set())
@@ -79,28 +98,28 @@ export default function WaiterCallsPanel({ tenantId, compact = false }: { tenant
   if (!calls.length) return null
 
   return (
-    <section aria-label="Tables calling" className={`rounded-2xl border-2 border-amber-300 bg-amber-50 ${compact ? 'p-3' : 'p-4'} space-y-2`}>
+    <section aria-label={copy.panel} className={`rounded-2xl border-2 border-amber-300 bg-amber-50 ${compact ? 'p-3' : 'p-4'} space-y-2`}>
       <p className="flex items-center gap-2 text-sm font-bold text-amber-900">
         <BellRing className="size-4 animate-pulse" />
-        {calls.length === 1 ? '1 table is calling' : `${calls.length} tables are calling`}
+        {copy.count(calls.length)}
       </p>
       <ul className="space-y-2">
         {calls.map(call => (
           <li key={call.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-white px-3 py-2 shadow-sm">
             {call.reason === 'bill' ? <Receipt className="size-4 text-amber-700" /> : <BellRing className="size-4 text-amber-700" />}
             <span className="font-bold text-zinc-900">{call.table_name}</span>
-            <span className="text-sm text-zinc-600">{CALL_REASON_LABELS[call.reason]}</span>
-            <span className="text-xs text-zinc-400">· {waitingFor(call.created_at, now)}</span>
+            <span className="text-sm text-zinc-600">{copy.reasons[call.reason]}</span>
+            <span className="text-xs text-zinc-400">· {copy.waiting(call.created_at, now)}</span>
             <span className="ml-auto flex gap-2">
               {call.status === 'open' ? (
                 <button type="button" onClick={() => void update(call, 'acknowledged')} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 text-xs font-bold text-white">
-                  <Footprints className="size-3.5" />On my way
+                  <Footprints className="size-3.5" />{copy.acknowledge}
                 </button>
               ) : (
-                <span className="inline-flex min-h-9 items-center px-2 text-xs font-semibold text-emerald-700">On the way</span>
+                <span className="inline-flex min-h-9 items-center px-2 text-xs font-semibold text-emerald-700">{copy.acknowledged}</span>
               )}
-              <button type="button" onClick={() => void update(call, 'done')} aria-label={`Done: ${call.table_name}`} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-zinc-100 px-3 text-xs font-bold text-zinc-700">
-                <Check className="size-3.5" />Done
+              <button type="button" onClick={() => void update(call, 'done')} aria-label={`${copy.done}: ${call.table_name}`} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-zinc-100 px-3 text-xs font-bold text-zinc-700">
+                <Check className="size-3.5" />{copy.done}
               </button>
             </span>
           </li>

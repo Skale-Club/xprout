@@ -10,6 +10,9 @@ import { CHECKOUT_FIELDS_READY_SQL, CHECKOUT_FIELDS_SQL, DEFAULT_CHECKOUT_FIELDS
 import { SCHEDULING_NOT_READY, SCHEDULING_READY_SQL, schedulingTimeZone, type Hours, type SchedulingState } from '../orders/scheduled-orders'
 import { CONTACT_READY_SQL, buildOptedInContacts, type OptInOrderRow, type OrderContactValues } from '../orders/order-contact'
 import { EMAIL_COLUMN, EMAIL_STATUSES, buildEmailData } from '../orders/order-email-data'
+import { KDS_HISTORY_LIMIT, KDS_WORK_LIMIT, KDS_WORK_LIMIT_MESSAGE, KDS_WORK_STATUSES, kdsHistoryCutoff, sortKdsOrders } from '../orders/kds-order-list'
+import { restaurantTableLocationReady } from './restaurant-table-locations'
+import { restaurantPosLocale, type PosLocale } from '../orders/pos-locale'
 import type { OrderEmailData, OrderEmailKind } from '../orders/order-emails'
 import type { Order, OrderItem, UserRole } from '@/types/database'
 
@@ -25,11 +28,13 @@ export type KdsOrder = Order & { order_items: OrderItem[] }
 export type KdsLocation = { id: string; name: string; slug: string }
 export type KdsBootstrap = {
   orders: KdsOrder[]
+  ordersError: string | null
   locations: KdsLocation[]
   capabilities: ReturnType<typeof resolveTenantCapabilities>
   amberThreshold: number
   redThreshold: number
   currency: string
+  locale: PosLocale
   /** The restaurant's time zone (from its profile), for scheduled orders; null when unknown. */
   timeZone: string | null
   /** The restaurant's name, for the printed kitchen ticket. */
@@ -88,6 +93,12 @@ export const TAX_PROMO_ORDER_COLUMNS = ' discount_cents tax_cents promo_code'
 export const LOYALTY_ORDER_COLUMNS = ' loyalty_points_redeemed'
 /** Order column that exists once docs/owned-schema/20261116140000_scheduled_orders.sql ran. */
 export const SCHEDULED_ORDER_COLUMNS = ' scheduled_for'
+
+export async function orderPaymentEvidenceColumns(query: OrderQuery) {
+  const result = await query(`SELECT column_name FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='orders' AND column_name IN ('payment_confirmed_at','cash_collection_id','cash_refunded_minor')`)
+  return ['payment_confirmed_at', 'cash_collection_id', 'cash_refunded_minor'].filter(column => result.rows.some(row => row.column_name === column))
+}
 export const ITEM_COLUMNS = 'id order_id product_id product_name quantity unit_price selected_options notes ingredient_modifications added_via'
 const SETTINGS_COLUMNS = 'orders_enabled direct_orders_enabled table_management_enabled whatsapp_orders_enabled whatsapp tips_enabled item_notes_enabled ingredient_customization_enabled dine_in_enabled pickup_enabled delivery_enabled upsell_enabled delivery_fee_cents currency country amber_threshold_minutes red_threshold_minutes region'
 const orderFields = new Set(('tenant_id customer_name customer_phone customer_phone_key customer_id customer_phone_e164 status total subtotal currency delivery_fee_cents order_type delivery_address delivery_street delivery_complement delivery_zipcode delivery_city delivery_notes delivery_zone_id location_id tip_cents table_name table_id analytics_session_id idempotency_key request_fingerprint').split(' '))
@@ -142,22 +153,33 @@ export class OwnedOrderRepository {
     return ok(rows<KdsLocation>(await this.query(`SELECT ${projected('id name slug', 'l')} AS row FROM public.locations l
       WHERE l.tenant_id=$1 AND l.is_active=true ORDER BY l.created_at ASC LIMIT 1001`, [this.tenantId]), 1000))
   }
-  async kdsBootstrap(context: OrderContext, cutoff: string): Promise<KdsBootstrap> {
+  async kdsBootstrap(context: OrderContext, cutoff = kdsHistoryCutoff()): Promise<KdsBootstrap> {
     staff(context, this.tenantId)
     const tenant = (await this.tenantSettings()).data
     if (!tenant?.is_active) throw new OrderDataError(404, 'Tenant not available')
     const settings = tenant.tenant_settings
     const capabilities = await this.capabilities(settings)
-    const orders = await this.list(context, cutoff)
+    let orders: KdsOrder[] = []
+    let ordersError: string | null = null
+    if (capabilities.kds) {
+      try {
+        orders = (await this.list(context, cutoff)).data
+      } catch (error) {
+        if (!(error instanceof OrderDataError) || error.status !== 503) throw error
+        ordersError = error.message
+      }
+    }
     const locations = await this.locations()
     const threshold = (value: unknown, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? value : fallback
     return {
-      orders: orders.data,
+      orders,
+      ordersError,
       locations: locations.data,
       capabilities,
       amberThreshold: threshold(settings?.amber_threshold_minutes, 10),
       redThreshold: threshold(settings?.red_threshold_minutes, 20),
       currency: typeof settings?.currency === 'string' ? settings.currency : 'USD',
+      locale: restaurantPosLocale(settings?.country, settings?.currency),
       timeZone: schedulingTimeZone({ country: settings?.country, region: settings?.region, currency: settings?.currency }),
       restaurantName: typeof tenant.name === 'string' ? tenant.name : null,
     }
@@ -201,8 +223,9 @@ export class OwnedOrderRepository {
       WHERE tenant_id=$1 AND id=$2 AND is_active=true LIMIT 1`, [this.tenantId, id]), 1)[0] ?? null)
   }
   async table(id: string) {
-    return ok(rows<{ id: string; name: string }>(await this.query(`SELECT ${projected('id name', 't')} AS row FROM public.restaurant_tables t
-      WHERE t.tenant_id=$1 AND t.id=$2 AND t.is_active=true LIMIT 1`, [this.tenantId, id]), 1)[0] ?? null)
+    const columns = await restaurantTableLocationReady(this.query) ? 'id name location_id' : 'id name'
+    return ok(rows<{ id: string; name: string; location_id?: string | null }>(await this.query(`SELECT ${projected(columns, 't')} AS row FROM public.restaurant_tables t
+      WHERE t.tenant_id=$1 AND t.id=$2 AND t.is_active=true LIMIT 1 FOR SHARE`, [this.tenantId, id]), 1)[0] ?? null)
   }
   async products(ids: string[]) {
     this.productIds(ids)
@@ -384,17 +407,34 @@ export class OwnedOrderRepository {
       FROM public.orders o WHERE o.tenant_id=$1 AND (o.marketing_sms_opt_in OR o.marketing_email_opt_in) ORDER BY o.created_at DESC,o.id DESC LIMIT 5000`, [this.tenantId]), 5000)
     return buildOptedInContacts(found, this.tenantId)
   }
-  async list(context: OrderContext, cutoff: string) {
+  async list(context: OrderContext, cutoff = kdsHistoryCutoff()) {
     staff(context, this.tenantId)
     if (!Number.isFinite(Date.parse(cutoff)) || Date.parse(cutoff) < Date.now() - 49 * 3600000) throw new OrderDataError(400, 'Invalid order window')
     const columns = ORDER_COLUMNS + ((await this.taxPromoReady()) ? TAX_PROMO_ORDER_COLUMNS : '') + ((await this.schedulingReady()) ? SCHEDULED_ORDER_COLUMNS : '')
       + ((await loyaltyReady(this.query)) ? LOYALTY_ORDER_COLUMNS : '')
-    const found = rows<KdsOrder>(await this.query(`SELECT ${projected(columns, 'o')}
-      || jsonb_build_object('order_items',COALESCE((SELECT jsonb_agg(items.row ORDER BY items.id) FROM
-        (SELECT oi.id,${projected(ITEM_COLUMNS, 'oi')} AS row FROM public.order_items oi WHERE oi.order_id=o.id ORDER BY oi.id LIMIT 1001) items),'[]'::jsonb)) AS row
-      FROM public.orders o WHERE o.tenant_id=$1 AND o.created_at >= $2::timestamptz ORDER BY o.created_at DESC,o.id DESC LIMIT 500`, [this.tenantId, cutoff]), 500)
+    const evidence = await orderPaymentEvidenceColumns(this.query)
+    const selectColumns = [...columns.split(' '), ...evidence].join(',')
+    const result = await this.query(`WITH work AS MATERIALIZED (
+      SELECT ${selectColumns} FROM public.orders o WHERE o.tenant_id=$1 AND o.status=ANY($3::text[]) LIMIT ${KDS_WORK_LIMIT + 1}
+    ), history AS (
+      SELECT ${selectColumns} FROM public.orders o WHERE o.tenant_id=$1 AND o.created_at >= $2::timestamptz
+        AND (o.status IS NULL OR NOT(o.status=ANY($3::text[])))
+      ORDER BY o.created_at DESC,o.id DESC LIMIT ${KDS_HISTORY_LIMIT}
+    ), overflow AS (
+      SELECT count(*) > ${KDS_WORK_LIMIT} AS exceeded FROM work
+    )
+    SELECT NULL::jsonb AS row, true AS exceeded FROM overflow WHERE exceeded
+    UNION ALL
+    SELECT ${projected(selectColumns.replaceAll(',', ' '), 'o')} || jsonb_build_object(
+      'order_items',COALESCE((SELECT jsonb_agg(items.row ORDER BY items.id) FROM
+        (SELECT oi.id,${projected(ITEM_COLUMNS, 'oi')} AS row FROM public.order_items oi WHERE oi.order_id=o.id ORDER BY oi.id LIMIT 1001) items),'[]'::jsonb)
+    ) AS row, false AS exceeded
+    FROM (SELECT * FROM work UNION ALL SELECT * FROM history) o
+    WHERE NOT (SELECT exceeded FROM overflow)`, [this.tenantId, cutoff, KDS_WORK_STATUSES])
+    if (result.rows.some(row => row.exceeded === true)) throw new OrderDataError(503, KDS_WORK_LIMIT_MESSAGE)
+    const found = rows<KdsOrder>(result, KDS_WORK_LIMIT + KDS_HISTORY_LIMIT)
     if (found.some(order => order.tenant_id !== this.tenantId || !Array.isArray(order.order_items) || order.order_items.length > 1000)) throw new OrderDataError(503, 'Order data is unavailable')
-    return ok(found)
+    return ok(sortKdsOrders(found))
   }
   async move(context: OrderContext, id: string, status: OrderStatus) {
     staff(context, this.tenantId)

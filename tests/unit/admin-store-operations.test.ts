@@ -15,8 +15,24 @@ describe('owned QR and restaurant table repositories', () => {
       : { rows: [{ id: tableA, tenant_id: tenantId, name: 'Table 1', position: 0, is_active: true }] })
     await expect(readAdminQrCodes(query, owner)).resolves.toMatchObject([{ id: qrId, tenant_id: tenantId }])
     await expect(readAdminRestaurantTables(query, staff)).resolves.toMatchObject([{ id: tableA, tenant_id: tenantId }])
-    expect(query.mock.calls.every(([, values]) => values?.[0] === tenantId)).toBe(true)
+    expect(query.mock.calls.filter(([sql]) => sql.includes('FROM public.')).every(([, values]) => values?.[0] === tenantId)).toBe(true)
     expect(query.mock.calls.every(([sql]) => !sql.includes('SELECT *'))).toBe(true)
+  })
+
+  it('assigns and clears an active tenant location without replacing the existing table ID', async () => {
+    const locationId = randomUUID()
+    const query = vi.fn(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('information_schema.columns')) return { rows: [{ ready: true }] }
+      if (sql.includes('FROM public.locations')) return { rows: values?.[1] === locationId ? [{ id: locationId }] : [] }
+      if (sql.includes('UPDATE public.restaurant_tables')) return { rows: [{ id: tableA, location_id: values?.[2] }] }
+      return { rows: [] }
+    })
+    const table = { kind: 'assign' as const, id: tableA }
+    await expect(mutateAdminRestaurantTable(query, owner, { ...table, locationId })).resolves.toMatchObject({ id: tableA, location_id: locationId })
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('tenant_id=$1 AND id=$2 AND is_active=true'), [tenantId, locationId])
+    await expect(mutateAdminRestaurantTable(query, owner, { ...table, locationId: randomUUID() })).rejects.toMatchObject({ status: 400 })
+    await expect(mutateAdminRestaurantTable(query, owner, { ...table, locationId: null })).resolves.toMatchObject({ id: tableA, location_id: null })
+    expect(query.mock.calls.filter(([sql]) => sql.includes('UPDATE public.restaurant_tables')).map(([, values]) => values)).toEqual([[tenantId, tableA, locationId], [tenantId, tableA, null]])
   })
 
   it('keeps QR writes manager-only, tenant-bound, and scan-event deletion semantics intact', async () => {

@@ -30,6 +30,8 @@ import { generateMetadata as blogMetadata } from '@/app/(marketing)/blog/page'
 import { nativePlatformSitemap } from '@/lib/blog/native/sitemap'
 import { GET as platformSitemap } from '@/app/sitemaps/platform.xml/route'
 import DishPage, { generateMetadata as dishMetadata } from '@/app/(public)/[slug]/[menuSlug]/[dishSlug]/page'
+import PublicMenuPage from '@/app/(public)/[slug]/page'
+import BranchPicker from '@/components/menu/BranchPicker'
 
 const host = 'pizza.example.org'
 const tenant = { slug: 'pizza', name: 'Pizza', is_active: true, is_demo: false, published_at: '2026-01-01T00:00:00Z', custom_domain: host, custom_domain_verified: true }
@@ -103,6 +105,44 @@ describe('responsive dish images keep separate UI and metadata URL contracts', (
 })
 
 describe('dish page navigation', () => {
+  it('redirects an existing printed root QR to the table’s assigned unit with its preferences', async () => {
+    const table = { id: 'a1000000-0000-4000-8000-000000000034', name: 'Table 4', location_id: 'b1000000-0000-4000-8000-000000000034' }
+    mocks.site.mockResolvedValue(dishSite)
+    menuMocks.menuData.mockResolvedValue({ kind: 'branches', tenant, table, tableLocation: { id: table.location_id, name: 'North', slug: 'north' } })
+    await expect(PublicMenuPage({ params: Promise.resolve({ slug: 'pizza' }), searchParams: Promise.resolve({ table: table.id, view: 'feed', lang: 'pt' }) }))
+      .rejects.toMatchObject({ digest: expect.stringContaining(`${dishSite.baseUrl}/north?table=${table.id}&view=feed&lang=pt`) })
+  })
+
+  it('keeps a validated table and branch in guest links while metadata keeps a clean canonical', async () => {
+    const table = { id: 'a1000000-0000-4000-8000-000000000034', name: 'Table 4' }
+    const tableLocation = { id: 'b1000000-0000-4000-8000-000000000034', name: 'North' }
+    mocks.site.mockResolvedValue(dishSite)
+    mocks.dish.mockResolvedValue({ tenant, menu: { name: 'Dinner', language: 'en' },
+      product: { id: 'soup', name: 'Soup', description: 'Roasted tomatoes.', image_url: '/brands/aurora-kitchen-bar/artisan-burger.webp' },
+      price: { amount: 12, from: false }, related: [
+        { id: 'bread', name: 'Bread', slug: 'bread', image_url: '/bread.webp', price: { amount: 5, from: false } },
+      ] })
+    menuMocks.menuData.mockResolvedValue({ ...await menuMocks.menuData(), table, tableLocation })
+    const searchParams = Promise.resolve({ table: table.id, location: tableLocation.id })
+    const html = renderToStaticMarkup(await DishPage({ params: params(), searchParams }))
+    expect(menuMocks.menuData).toHaveBeenLastCalledWith({ slug: 'pizza', menuSlug: 'dinner', tableId: table.id, tableLocationId: tableLocation.id })
+    expect(menuMocks.menuPage.mock.calls[0][0]).toMatchObject({ table, tableLocation })
+    const context = `?table=${table.id}&amp;location=${tableLocation.id}`
+    expect(html).toContain(`href="${dishSite.baseUrl}/dinner${context}"`)
+    expect(html).toContain(`href="${dishSite.baseUrl}/dinner/bread${context}"`)
+    expect((await dishMetadata({ params: params(), searchParams })).alternates?.canonical).toBe(dishSite.canonicalUrl)
+  })
+
+  it('takes a printed tenant-root QR through the branch picker and keeps existing preferences', () => {
+    const tableId = 'a1000000-0000-4000-8000-000000000034'
+    const html = renderToStaticMarkup(createElement(BranchPicker, { tenantName: 'Pizza', tenantSlug: 'pizza', tableId,
+      locations: [{ id: 'north', slug: 'north', name: 'North', address: null, city: null, phone: null, business_hours: null }],
+      initialView: 'feed', initialLanguage: 'pt', navigationLinks: [{ title: 'Dinner', href: '/pizza/dinner', kind: 'menu' }],
+    }))
+    expect(html).toContain(`href="/pizza/north?view=feed&amp;lang=pt&amp;table=${tableId}"`)
+    expect(html).not.toContain('href="/pizza/dinner"')
+  })
+
   it('is drawn inside the menu (its header, footer and order) and leads back only through the breadcrumb', async () => {
     mocks.site.mockResolvedValue(dishSite)
     mocks.dish.mockResolvedValue({ tenant: { ...tenant, tenant_settings: { currency: 'USD' } },

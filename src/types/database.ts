@@ -390,6 +390,9 @@ export interface Order {
   status: 'awaiting_payment' | 'pending' | 'paid' | 'payment_failed' | 'preparing' | 'ready' | 'out_for_delivery' | 'done' | 'cancelled'
   total: number
   payment_intent_id: string | null
+  payment_confirmed_at?: string | null
+  cash_collection_id?: string | null
+  cash_refunded_minor?: number
   order_type: 'dine_in' | 'pickup' | 'delivery'   // ORD-06 (migration 035, default 'dine_in')
   delivery_address: string | null                   // ORD-05 (migration 035, null for non-delivery)
   location_id: string | null                        // LOC-06 (migration 037, null = no branch)
@@ -480,6 +483,7 @@ export type PublicProductArModel = Pick<ProductArModel, 'product_id' | 'glb_url'
 export interface RestaurantTable {
   id: string
   tenant_id: string
+  location_id?: string | null
   name: string
   position: number
   is_active: boolean

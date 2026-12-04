@@ -62,6 +62,7 @@ import {
 import BottomSheet from '@/components/ui/BottomSheet'
 import LanguagePicker from './LanguagePicker'
 import { findDishByParam, readDishParam, withDishParam } from '@/lib/menu/dish-link'
+import { withTableContext } from '@/lib/menu/table-context'
 import { dishFeature } from '@/lib/menu/dish-tags'
 import DishFeaturePill from './DishFeaturePill'
 import { ui } from './menu-ui'
@@ -156,6 +157,8 @@ interface Props {
   table?: { id: string; name: string } | null
   /** The table this link belongs to, when the restaurant serves at the table: guests can call a waiter or ask for the bill. */
   waiterCallTable?: { id: string; name: string } | null
+  /** The active branch selected for this tenant-scoped table visit. */
+  tableLocation?: { id: string; name: string } | null
   /**
    * A dish page (/<slug>/<menu>/<dish>): its content, rendered on the server, takes the place of the
    * dish list, inside the menu's own header, footer, order bar, cart and checkout. Its h1 is the
@@ -183,7 +186,7 @@ export default function MenuPage(props: Props) {
   </MerchantVisibilityGate>
 }
 
-function MenuContents({ tenant, categories: baseCategories, products: baseProducts, menu = null, location = null, initialLanguage, initialView, footerBrand = BRAND_NAME, reportable = true, pageLinks = [], navigationLinks = [], canonicalBaseUrl, publicNap, optionGroupsByProductId: baseOptionGroups = {}, productIngredientsByProductId = {}, deliveryZones = [], productMediaByProductId = {}, productArModelByProductId = {}, chatAddonEnabled = false, chatAddonAudioEnabled = false, chatAddonTextEnabled = true, chatAddonSuggestionsEnabled = true, chatAddonHistoryEnabled = true, capabilities = NO_CAPABILITIES, table = null, waiterCallTable = null, dishPage }: Props) {
+function MenuContents({ tenant, categories: baseCategories, products: baseProducts, menu = null, location = null, initialLanguage, initialView, footerBrand = BRAND_NAME, reportable = true, pageLinks = [], navigationLinks = [], canonicalBaseUrl, dishDiscoveryEnabled = true, publicNap, optionGroupsByProductId: baseOptionGroups = {}, productIngredientsByProductId = {}, deliveryZones = [], productMediaByProductId = {}, productArModelByProductId = {}, chatAddonEnabled = false, chatAddonAudioEnabled = false, chatAddonTextEnabled = true, chatAddonSuggestionsEnabled = true, chatAddonHistoryEnabled = true, capabilities = NO_CAPABILITIES, table = null, waiterCallTable = null, tableLocation = null, dishPage }: Props) {
   const router = useRouter()
   const onDishPage = dishPage !== undefined && dishPage !== null
   const [feedPreview, setFeedPreview] = useState(false)
@@ -213,6 +216,9 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const directOrdersEnabled = capabilities.guestOrdering
   const ingredientCustomizationEnabled = capabilities.ingredientCustomization
   const orderingTable = directOrdersEnabled ? table : null
+  const locationId = (tableLocation ?? location)?.id ?? null
+  const tableLinkId = (orderingTable ?? waiterCallTable)?.id
+  const menuLink = (href: string) => withTableContext(href, tableLinkId, tableLocation?.id)
   const atTable = !!orderingTable
   // A table link means the guest is eating here: the order goes to that table.
   const defaultOrderType: string = defaultOrderTypeFor(capabilities, atTable)
@@ -579,7 +585,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       customer_language: selectedLanguage,
       marketing_sms_opt_in: contact.smsOptIn,
       marketing_email_opt_in: contact.emailOptIn && !!receiptEmail,
-      location_id: location?.id ?? null,
+      location_id: locationId,
       table_id: orderingTable ? orderingTable.id : undefined,
       menu_id: menu?.id ?? null,
       analytics_session_id: analyticsTracker?.sessionId ?? null,
@@ -671,7 +677,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
     const tracker = new MenuAnalyticsTracker({
       tenantId: tenant.id,
       menuId: menu.id,
-      locationId: location?.id ?? null,
+      locationId,
       language: initialLanguage ?? menu.language,
       isTest,
     })
@@ -684,7 +690,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       tracker.destroy()
       setAnalyticsTracker(current => current === tracker ? null : current)
     }
-  }, [tenant.id, menu?.id, menu?.language, location?.id, initialLanguage, analyticsEnabled])
+  }, [tenant.id, menu?.id, menu?.language, locationId, initialLanguage, analyticsEnabled])
 
   useEffect(() => {
     if (!analyticsTracker || !selectedProduct) return
@@ -1106,8 +1112,8 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const restaurantHome = (() => { try { return canonicalBaseUrl ? new URL(canonicalBaseUrl).pathname || '/' : `/${tenant.slug}` } catch { return `/${tenant.slug}` } })()
   // Each public dish card is a real link to its dish page (crawlable), opened here as the dish window.
   // The slug comes from the base name: a translated name ("Bolinhos de Bacalhau") is not the page's address.
-  const dishHref = (product: Product) => !feedPreview && canonicalBaseUrl && menu?.slug && menu.is_private === false && isIndexableDish(product)
-    ? `${canonicalBaseUrl.replace(/\/$/, '')}/${menu.slug}/${dishSlug({ id: product.id, name: baseName(product) })}` : undefined
+  const dishHref = (product: Product) => dishDiscoveryEnabled && !feedPreview && canonicalBaseUrl && menu?.slug && menu.is_private === false && isIndexableDish(product)
+    ? menuLink(`${canonicalBaseUrl.replace(/\/$/, '')}/${menu.slug}/${dishSlug({ id: product.id, name: baseName(product) })}`) : undefined
   const menusLabel = ({ en: 'Menus', pt: 'Cardápios', es: 'Cartas' } as Record<string, string>)[selectedLanguage.split('-')[0]] ?? 'Menus'
 
   // The order as a dish page's DishCartButton sees it: the plain dish goes straight in, like the
@@ -1173,7 +1179,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
 
         <div className="mx-auto max-w-5xl px-5 sm:px-8">
           {/* The logo and the name go back to the restaurant's home. */}
-          <a href={restaurantHome} aria-label={tenant.name} className="relative -mt-9 block size-[72px] overflow-hidden rounded-2xl bg-white shadow-card ring-1 ring-black/5 transition-[scale] active:scale-95 sm:-mt-12 sm:size-24">
+          <a href={menuLink(restaurantHome)} aria-label={tenant.name} className="relative -mt-9 block size-[72px] overflow-hidden rounded-2xl bg-white shadow-card ring-1 ring-black/5 transition-[scale] active:scale-95 sm:-mt-12 sm:size-24">
             {settings?.logo_url ? (
               <DeliveryImage src={settings.logo_url} alt="" fill priority sizes="96px" className="object-contain p-2" />
             ) : (
@@ -1183,7 +1189,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           {(() => {
             // On a dish page the dish is the page's h1; the restaurant keeps the same look.
             const Name = onDishPage ? 'p' : 'h1'
-            return <Name className="mt-3 text-[26px] font-bold leading-tight tracking-tight text-zinc-900 sm:text-[32px]"><a href={restaurantHome} className="hover:underline hover:decoration-2 hover:underline-offset-4">{tenant.name}</a></Name>
+            return <Name className="mt-3 text-[26px] font-bold leading-tight tracking-tight text-zinc-900 sm:text-[32px]"><a href={menuLink(restaurantHome)} className="hover:underline hover:decoration-2 hover:underline-offset-4">{tenant.name}</a></Name>
           })()}
           {(contextParts.length > 0 || openLabel || hasHours) && (
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-zinc-500">
@@ -1230,7 +1236,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
                 {menuLinks.map(link => {
                   const current = link.title === menu?.name
                   return <li key={link.href}>
-                    <a href={link.href} aria-current={current ? 'page' : undefined}
+                    <a href={menuLink(link.href)} aria-current={current ? 'page' : undefined}
                       className={`inline-flex h-10 items-center whitespace-nowrap rounded-full px-4 text-[14px] font-semibold transition-[background-color,box-shadow,scale] active:scale-[0.97] ${current ? 'shadow-[0_2px_8px_rgb(0_0_0/0.12)]' : 'bg-white text-zinc-800 shadow-[0_1px_4px_rgb(0_0_0/0.08)] ring-1 ring-black/[0.06] hover:bg-zinc-50'}`}
                       style={current ? { backgroundColor: primaryColor, color: onPrimary } : undefined}>
                       {link.title}
@@ -1575,7 +1581,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
               {(pageLinks.length > 0 || footerNav.length > 0) && (
                 <nav aria-label={copy.pagesMore} className="mt-6 px-1">
                   <ul className="flex flex-wrap gap-x-5 gap-y-2 text-[15px] font-medium">
-                    {footerNav.map(link => <li key={link.href}><a href={link.href} className="text-zinc-700 underline-offset-2 hover:text-zinc-900 hover:underline">{link.title}</a></li>)}
+                    {footerNav.map(link => <li key={link.href}><a href={link.kind === 'branch' ? withTableContext(link.href, tableLinkId) : link.href} className="text-zinc-700 underline-offset-2 hover:text-zinc-900 hover:underline">{link.title}</a></li>)}
                     {pageLinks.map(link => (
                       <li key={link.slug}><a href={`${canonicalBaseUrl ?? `/${tenant.slug}`}/${link.slug}`} className="text-zinc-700 underline-offset-2 hover:text-zinc-900 hover:underline">{link.title}</a></li>
                     ))}
@@ -1725,7 +1731,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           products={baseProducts}
           onAddToCart={(product, options, unitPrice, note, mods, editorState) => { if (directOrdersEnabled) addToCart(product, options, unitPrice, note, mods, editorState, undefined, 1, 'chat') }}
           menuId={menu?.id ?? null}
-          locationId={location?.id ?? null}
+          locationId={locationId}
           cartOpen={cartPanelVisible}
           orderBarVisible={showOrderBar}
           onOpenCart={directOrdersEnabled ? () => setCartOpen(true) : undefined}

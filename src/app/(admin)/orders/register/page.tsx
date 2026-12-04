@@ -1,0 +1,21 @@
+import { notFound } from 'next/navigation'
+import { getRegisterActor, registerSetup } from '@/lib/data/pos-cash-runtime'
+import { OrderDataError } from '@/lib/data/orders'
+import RegisterClient from './RegisterClient'
+
+export default async function RegisterPage({ searchParams }: { searchParams: Promise<{ location?: string; order?: string }> }) {
+  const { actor, locations, currency, locale } = await getRegisterActor().then(async actor => ({
+    actor,
+    ...await registerSetup(actor),
+  })).catch(error => {
+    if (error instanceof OrderDataError && [401, 403, 404].includes(error.status)) notFound()
+    throw error
+  })
+  if (!locations.length) notFound()
+  const { location, order } = await searchParams
+  const initialLocationId = locations.find(item => item.id === location)?.id
+  const initialOrderId = initialLocationId && typeof order === 'string' && /^[0-9a-f-]{36}$/i.test(order) ? order : undefined
+  return <RegisterClient locations={locations} currency={currency} canManage={actor.role !== 'store-staff'}
+    recoveryScope={`${actor.tenantId}:${actor.actorId}`} initialLocationId={initialLocationId} initialOrderId={initialOrderId}
+    locale={locale} restaurantName={actor.restaurantName} />
+}

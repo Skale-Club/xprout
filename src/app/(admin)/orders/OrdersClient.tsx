@@ -5,12 +5,15 @@ import WaiterCallsPanel from '@/components/admin/WaiterCallsPanel'
 import { startVisiblePolling } from '@/lib/visible-polling'
 import type { Order, OrderItem } from '@/types/database'
 import { useElapsedTime } from './useElapsedTime'
-import { Bell, BellOff, LayoutGrid, List, MessageSquare, Package, Clock, CheckCircle2, XCircle, AlertCircle, Play, Check, X, Info, ChevronRight, Plus, UtensilsCrossed, Truck, Building2 } from 'lucide-react'
+import { Bell, BellOff, LayoutGrid, List, MessageSquare, Package, Clock, CheckCircle2, XCircle, AlertCircle, Play, Check, X, ChevronRight, Plus, UtensilsCrossed, Truck, Building2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import ModalPortal from '@/components/ui/ModalPortal'
 import { formatScheduled } from '@/components/menu/schedule-format'
 import { PrintTicket } from './KitchenTicket'
+import type { PosLocale } from '@/lib/orders/pos-locale'
 import { customerDisplayName } from '@/lib/orders/checkout-fields'
+import { KDS_WORK_STATUSES } from '@/lib/orders/kds-order-list'
+import { canKitchenMove, isOrderStatus } from '@/lib/orders/status-machine'
 
 /** "Scheduled · Tue 9:00 AM" for an order a guest booked for later, in the restaurant's time zone (the device's when unknown). */
 function scheduledBadge(order: { scheduled_for?: string | null }, timeZone: string | null | undefined): string | null {
@@ -44,33 +47,32 @@ const ORDER_TYPE_CONFIG: Record<string, { badge: string; label: string; Icon: an
   delivery: { badge: 'bg-purple-100 text-purple-700 border border-purple-200', label: 'Delivery', Icon: Truck },
 }
 
-// Canonical state machine: pending -> paid -> preparing -> ready -> done.
-// Delivery orders: ready -> out_for_delivery -> done.
-// payment_failed is terminal pre-prep; cancelled is terminal at any point.
-const NEXT_STATUS: Record<string, string | null> = {
+type AdvanceStatus = Extract<Order['status'], 'preparing' | 'ready' | 'out_for_delivery' | 'done'>
+
+const NEXT_STATUS: Partial<Record<Order['status'], AdvanceStatus>> = {
   pending:          'preparing',
   paid:             'preparing',
   preparing:        'ready',
-  ready:            'done',         // overridden for delivery orders by getNextStatus
+  ready:            'done',
   out_for_delivery: 'done',
-  done:             null,
-  payment_failed:   null,
-  cancelled:        null,
+} satisfies Record<(typeof KDS_WORK_STATUSES)[number], AdvanceStatus>
+
+const ADVANCE_LABEL: Record<AdvanceStatus, string> = {
+  preparing: 'Start preparing',
+  ready: 'Mark ready',
+  out_for_delivery: 'Out for delivery',
+  done: 'Complete',
 }
 
-function getNextStatus(order: OrderWithItems): string | null {
-  if (order.status === 'ready' && (order as any).order_type === 'delivery') {
-    return 'out_for_delivery'
+export function getKitchenOrderActions({ status, order_type }: Pick<Order, 'status' | 'order_type'>) {
+  const next = status === 'ready' && order_type === 'delivery' ? 'out_for_delivery' : NEXT_STATUS[status]
+  if (!next || !canKitchenMove(status, next, order_type)) return null
+
+  return {
+    next,
+    label: status === 'out_for_delivery' ? 'Mark delivered' : ADVANCE_LABEL[next],
+    canCancel: canKitchenMove(status, 'cancelled', order_type),
   }
-  return NEXT_STATUS[order.status] ?? null
-}
-
-const ADVANCE_LABEL: Record<string, string> = {
-  pending:          'Start preparing',
-  paid:             'Start preparing',
-  preparing:        'Mark ready',
-  ready:            'Complete',
-  out_for_delivery: 'Mark delivered',
 }
 
 const KDS_VIEW_KEY    = (tenantId: string) => `kds_view_${tenantId}`
@@ -89,6 +91,14 @@ const FILTER_CHIPS: { value: FilterValue; label: string }[] = [
 
 const DEFAULT_FILTER: FilterValue = 'active'
 
+export function matchesKitchenOrderFilter(order: Pick<Order, 'status' | 'order_type'>, filter: FilterValue): boolean {
+  if (order.status === 'awaiting_payment') return false
+  if (filter === 'all') return true
+  if (filter === 'active') return KDS_WORK_STATUSES.some(status => status === order.status)
+  if (filter === 'pending') return order.status === 'pending' || order.status === 'paid'
+  return order.status === filter
+}
+
 interface LocationOption {
   id: string
   name: string
@@ -97,11 +107,13 @@ interface LocationOption {
 
 interface OrdersClientProps {
   initialOrders: OrderWithItems[]
+  initialLoadError?: string | null
   tenantId: string
   amberThreshold: number
   redThreshold: number
   locations?: LocationOption[]
   currency?: string
+  locale?: PosLocale
   /** The restaurant's time zone, for scheduled orders. */
   timeZone?: string | null
   /** The restaurant's name, printed on the kitchen ticket. */
@@ -124,7 +136,7 @@ function OrderCard({
 }: {
   order: OrderWithItems
   loadingId: string | null
-  onAdvance: (id: string, status: string) => void
+  onAdvance: (id: string, status: Order['status']) => void
   onCancel: (id: string) => void
   amberMinutes: number
   redMinutes: number
@@ -136,7 +148,7 @@ function OrderCard({
   const scheduledLabel = scheduledBadge(order, timeZone)
   const { minutes, chipClass } = useElapsedTime(order.created_at, amberMinutes, redMinutes)
   const colors = STATUS_COLORS[order.status] ?? STATUS_COLORS['pending']
-  const nextStatus = getNextStatus(order)
+  const actions = getKitchenOrderActions(order)
   const isLoading = loadingId === order.id
   const StatusIcon = colors.icon
 
@@ -248,13 +260,13 @@ function OrderCard({
 
       {/* Actions */}
       <div className="space-y-2">
-        {nextStatus && (
+        {actions && (
           <button
-            onClick={() => onAdvance(order.id, nextStatus)}
-            disabled={isLoading}
+            onClick={() => onAdvance(order.id, actions.next)}
+            disabled={loadingId !== null}
             className="w-full py-4 bg-zinc-950 text-white rounded-full text-xs font-black uppercase tracking-widest hover:bg-primary hover:text-primary-foreground transition-all active:scale-95 disabled:opacity-50 shadow-lg shadow-zinc-950/10"
           >
-            {isLoading ? 'Processing...' : ADVANCE_LABEL[order.status]}
+            {isLoading ? 'Processing...' : actions.label}
           </button>
         )}
         <button
@@ -264,10 +276,10 @@ function OrderCard({
         >
           Print ticket
         </button>
-        {(order.status === 'pending' || order.status === 'preparing') && (
+        {actions?.canCancel && (
           <button
             onClick={() => onCancel(order.id)}
-            disabled={isLoading}
+            disabled={loadingId !== null}
             className="w-full py-2 text-[10px] font-black uppercase tracking-widest text-zinc-400 hover:text-red-500 transition-colors disabled:opacity-50"
           >
             Cancel Order
@@ -278,22 +290,24 @@ function OrderCard({
   )
 }
 
-export default function OrdersClient({ initialOrders, tenantId, amberThreshold, redThreshold, locations = [], currency = 'USD', timeZone = null, restaurantName = null, canExportContacts = false }: OrdersClientProps) {
+export default function OrdersClient({ initialOrders, initialLoadError = null, tenantId, amberThreshold, redThreshold, locations = [], currency = 'USD', locale, timeZone = null, restaurantName = null, canExportContacts = false }: OrdersClientProps) {
   // Render money in the tenant's configured currency (the KDS previously
   // hardcoded "R$" regardless of currency).
   const fmtMoney = (value: number) => {
     try {
-      return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(value)
+      return new Intl.NumberFormat(locale, { style: 'currency', currency }).format(value)
     } catch {
       return `${currency} ${value.toFixed(2)}`
     }
   }
   const [orders, setOrders] = useState(initialOrders)
-  const [selectedOrder, setSelectedOrder] = useState<OrderWithItems | null>(null)
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
   // The order whose 80 mm ticket is being printed (see KitchenTicket.tsx).
   const [printOrder, setPrintOrder] = useState<OrderWithItems | null>(null)
   const clearPrint = useCallback(() => setPrintOrder(null), [])
   const [loadingId, setLoadingId] = useState<string | null>(null)
+  const [syncError, setSyncError] = useState(initialLoadError)
+  const [statusError, setStatusError] = useState<string | null>(null)
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const [activeFilter, setActiveFilter] = useState<FilterValue>(DEFAULT_FILTER)
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine_in' | 'pickup' | 'delivery'>('all')
@@ -301,6 +315,8 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
   const [muted, setMuted] = useState(false)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const mutedRef = useRef(false)
+  const knownStatusesRef = useRef<Map<string, Order['status']> | null>(null)
+  const mutationRef = useRef({ pending: false, revision: 0 })
 
   useEffect(() => {
     const saved = localStorage.getItem(KDS_VIEW_KEY(tenantId))
@@ -343,28 +359,49 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
   }
 
   useEffect(() => {
-    const known = new Map(initialOrders.map(order => [order.id, order.status]))
-    return startVisiblePolling(async signal => {
-      const res = await fetch('/api/orders', { signal, cache: 'no-store' })
-      if (!res.ok) return false
-      const data = await res.json() as { orders: OrderWithItems[] }
-      if (signal.aborted) return false
-      let arrival = false
-      for (const order of data.orders) {
-        const previous = known.get(order.id)
-        if ((previous === undefined && (order.status === 'pending' || order.status === 'paid')) ||
-          (previous !== undefined && previous !== 'paid' && order.status === 'paid')) arrival = true
-        known.set(order.id, order.status)
+    if (loadingId !== null) return
+    let stopped = false
+    knownStatusesRef.current ??= new Map(initialOrders.map(order => [order.id, order.status]))
+    const stop = startVisiblePolling(async signal => {
+      const revision = mutationRef.current.revision
+      const superseded = () => stopped || mutationRef.current.pending || mutationRef.current.revision !== revision
+      let detail = ''
+      try {
+        const res = await fetch('/api/orders', { signal, cache: 'no-store' })
+        if (!res.ok) {
+          const body = res.status === 503 ? await res.json().catch(() => null) : null
+          if (typeof body?.error === 'string') detail = body.error
+          throw new Error()
+        }
+        const data = await res.json() as { orders: OrderWithItems[] }
+        if (!Array.isArray(data.orders)) throw new Error()
+        if (signal.aborted || superseded()) return false
+
+        const known = knownStatusesRef.current
+        const arrival = data.orders.some(order => {
+          const previous = known?.get(order.id)
+          return (order.status === 'pending' && previous === undefined) ||
+            (order.status === 'paid' && previous !== 'paid')
+        })
+        knownStatusesRef.current = new Map(data.orders.map(order => [order.id, order.status]))
+        if (arrival && !mutedRef.current) playBeep()
+        // Successful responses contain the complete live queue and the bounded history.
+        setOrders(data.orders)
+        setSelectedOrderId(id => data.orders.some(order => order.id === id && order.status !== 'awaiting_payment') ? id : null)
+        setSyncError(null)
+        return true
+      } catch {
+        if (!superseded() && !document.hidden) {
+          setSyncError(detail ? `Order sync failed. Showing the last synced orders. ${detail}` : 'Order sync failed. Showing the last synced orders. Retrying automatically.')
+        }
+        return false
       }
-      if (arrival && !mutedRef.current) playBeep()
-      setOrders(previous => {
-        const byId = new Map(previous.map(order => [order.id, order]))
-        for (const order of data.orders) byId.set(order.id, order)
-        return Array.from(byId.values()).sort((a, b) => b.created_at.localeCompare(a.created_at))
-      })
-      return true
     })
-  }, [tenantId, initialOrders])
+    return () => {
+      stopped = true
+      stop()
+    }
+  }, [initialOrders, loadingId])
 
   function toggleView(next: 'grid' | 'list') {
     setView(next)
@@ -382,48 +419,55 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
     localStorage.setItem(KDS_MUTE_KEY(tenantId), String(next))
   }
 
-  const filteredOrders = (() => {
-    // Never surface unpaid orders to the kitchen: a requires_payment order is
-    // inserted as 'awaiting_payment' before the customer pays and only becomes a
-    // real order once the webhook flips it to 'paid'.
-    const kitchenVisible = orders.filter((o) => o.status !== 'awaiting_payment')
-    const byStatus = activeFilter === 'all'
-      ? kitchenVisible
-      : activeFilter === 'active'
-        ? kitchenVisible.filter((o) => o.status === 'pending' || o.status === 'preparing' || o.status === 'out_for_delivery')
-        : kitchenVisible.filter((o) => o.status === activeFilter)
-    const byType = orderTypeFilter === 'all'
-      ? byStatus
-      : byStatus.filter((o) => (o as any).order_type === orderTypeFilter)
-    return locationFilter === 'all'
-      ? byType
-      : byType.filter((o) => (o as any).location_id === locationFilter)
-  })()
+  const filteredOrders = orders.filter(order => matchesKitchenOrderFilter(order, activeFilter)
+    && (orderTypeFilter === 'all' || order.order_type === orderTypeFilter)
+    && (locationFilter === 'all' || order.location_id === locationFilter))
+  const selectedOrder = orders.find(order => order.id === selectedOrderId)
+  const selectedActions = selectedOrder ? getKitchenOrderActions(selectedOrder) : null
 
-  async function updateStatus(orderId: string, status: string) {
+  async function updateStatus(orderId: string, status: Order['status']) {
+    if (mutationRef.current.pending) return
+    mutationRef.current.pending = true
+    mutationRef.current.revision++
     setLoadingId(orderId)
+    setStatusError(null)
+    const failure = `Could not update order #${orderId.slice(0, 8)}.`
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 15_000)
     try {
       const res = await fetch(`/api/orders/${orderId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ order_id: orderId, status }),
+        signal: controller.signal,
       })
-      // Guard res.ok BEFORE parsing: a non-JSON 500 would otherwise throw and
-      // skip re-enabling the button, wedging it in the loading state.
-      if (!res.ok) return
-      const data = await res.json()
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: data.status } : o))
-      )
-      if (selectedOrder?.id === orderId) {
-        setSelectedOrder((prev) => prev ? { ...prev, status: data.status } : null)
+      if (!res.ok) {
+        const body = res.status < 500 ? await res.json().catch(() => null) : null
+        setStatusError(typeof body?.error === 'string' ? `${failure} ${body.error}` : failure)
+        return
       }
+      const data = await res.json()
+      const confirmedStatus = data?.status
+      if (!isOrderStatus(confirmedStatus)) throw new Error()
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? { ...o, status: confirmedStatus } : o))
+      )
     } catch {
-      // Network error — leave the order as-is; the poll/realtime will reconcile.
+      setStatusError(failure)
     } finally {
+      clearTimeout(timeout)
+      mutationRef.current.pending = false
+      // Reopen polling immediately, including after a conflict or request failure.
       setLoadingId(null)
     }
   }
+
+  const errorNotice = (syncError || statusError) && (
+    <div role="alert" className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950">
+      {syncError && <p>{syncError}</p>}
+      {statusError && <p>{statusError}</p>}
+    </div>
+  )
 
   return (
     <div className="p-8 w-full space-y-8">
@@ -442,7 +486,7 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
         <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-start sm:gap-4">
           <div className="text-right mr-2 hidden sm:block">
             <p className="text-[10px] font-black uppercase tracking-widest text-zinc-400">Volume</p>
-            <p className="text-lg font-black text-zinc-950">{filteredOrders.length} active</p>
+            <p className="text-lg font-black text-zinc-950">{filteredOrders.length} {filteredOrders.length === 1 ? 'order' : 'orders'}</p>
           </div>
           <button
             onClick={toggleMute}
@@ -478,6 +522,8 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
           </div>
         </div>
       </div>
+
+      {!selectedOrder && errorNotice}
 
       {canExportContacts && (
         <div className="flex justify-end">
@@ -562,8 +608,8 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
           <div className="w-20 h-20 bg-white rounded-2xl flex items-center justify-center shadow-sm mb-6">
             <Package className="w-10 h-10 text-zinc-200" />
           </div>
-          <h3 className="text-xl font-black text-zinc-950 mb-2">Queue is clear</h3>
-          <p className="text-sm text-zinc-500 max-w-xs mx-auto font-medium">All caught up! New orders will appear here automatically.</p>
+          <h3 className="text-xl font-black text-zinc-950 mb-2">{syncError ? 'No orders to show until sync recovers' : 'Queue is clear'}</h3>
+          {!syncError && <p className="text-sm text-zinc-500 max-w-xs mx-auto font-medium">All caught up! New orders will appear here automatically.</p>}
         </div>
       ) : view === 'grid' ? (
         <div className="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -572,11 +618,11 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
               key={order.id}
               order={order}
               loadingId={loadingId}
-              onAdvance={(id, status) => updateStatus(id, status)}
+              onAdvance={updateStatus}
               onCancel={(id) => updateStatus(id, 'cancelled')}
               amberMinutes={amberThreshold}
               redMinutes={redThreshold}
-              onClick={() => setSelectedOrder(order)}
+              onClick={() => setSelectedOrderId(order.id)}
               formatMoney={fmtMoney}
               timeZone={timeZone}
               onPrint={() => setPrintOrder(order)}
@@ -605,7 +651,7 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
                     <tr
                       key={order.id}
                       className="group hover:bg-zinc-50/50 transition-colors cursor-pointer"
-                      onClick={() => setSelectedOrder(order)}
+                      onClick={() => setSelectedOrderId(order.id)}
                     >
                       <td className="px-8 py-6">
                         <span className="font-mono text-xs font-black text-zinc-400 group-hover:text-primary transition-colors">#{order.id.slice(0, 8)}</span>
@@ -644,8 +690,8 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
 
       {/* Details Modal */}
       {selectedOrder && (
-        <ModalPortal onClose={() => setSelectedOrder(null)}>
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 p-3 backdrop-blur-sm sm:p-4" onClick={() => setSelectedOrder(null)}>
+        <ModalPortal onClose={() => setSelectedOrderId(null)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 p-3 backdrop-blur-sm sm:p-4" onClick={() => setSelectedOrderId(null)}>
           <div role="dialog" aria-modal="true" aria-label="Order details" className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-[1.5rem]" onClick={e => e.stopPropagation()}>
             <div className="flex shrink-0 items-center justify-between border-b border-zinc-100 bg-zinc-50/50 px-4 py-4 sm:px-10 sm:py-8">
               <div className="flex items-center gap-4">
@@ -657,7 +703,7 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
                   <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-[0.2em] mt-0.5">Reference #{selectedOrder.id.slice(0, 8)}</p>
                 </div>
               </div>
-              <button onClick={() => setSelectedOrder(null)} className="p-3 hover:bg-zinc-100 rounded-full transition-colors"><X className="w-6 h-6 text-zinc-400" /></button>
+              <button onClick={() => setSelectedOrderId(null)} className="p-3 hover:bg-zinc-100 rounded-full transition-colors"><X className="w-6 h-6 text-zinc-400" /></button>
             </div>
             
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-4 custom-scrollbar sm:space-y-10 sm:p-10">
@@ -800,49 +846,17 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
               </div>
             </div>
 
+            {errorNotice && <div className="shrink-0 px-4 pb-4 sm:px-10">{errorNotice}</div>}
             <div className="flex shrink-0 flex-col gap-3 border-t border-zinc-100 bg-zinc-50/50 p-4 sm:flex-row sm:gap-4 sm:p-10">
-              <div className="flex flex-1 gap-3">
-                {selectedOrder.status === 'pending' && (
-                  <button
-                    onClick={() => updateStatus(selectedOrder.id, 'preparing')}
-                    className="min-h-12 flex-1 rounded-full bg-zinc-950 px-4 py-3 text-sm font-black uppercase tracking-widest text-white shadow-xl shadow-zinc-950/10 transition-colors hover:bg-primary hover:text-primary-foreground sm:py-5"
-                  >
-                    Start preparing
-                  </button>
-                )}
-                {selectedOrder.status === 'preparing' && (
-                  <button
-                    onClick={() => updateStatus(selectedOrder.id, 'ready')}
-                    className="flex-1 py-5 bg-primary text-primary-foreground rounded-full text-sm font-black uppercase tracking-widest hover:bg-zinc-950 hover:text-white transition-all shadow-xl shadow-primary/20"
-                  >
-                    Mark as ready
-                  </button>
-                )}
-                {selectedOrder.status === 'ready' && (selectedOrder as any).order_type === 'delivery' && (
-                  <button
-                    onClick={() => updateStatus(selectedOrder.id, 'out_for_delivery')}
-                    className="flex-1 py-5 bg-indigo-600 text-white rounded-full text-sm font-black uppercase tracking-widest hover:bg-indigo-700 transition-all shadow-xl shadow-indigo-600/20"
-                  >
-                    Out for Delivery
-                  </button>
-                )}
-                {selectedOrder.status === 'ready' && (selectedOrder as any).order_type !== 'delivery' && (
-                  <button
-                    onClick={() => updateStatus(selectedOrder.id, 'done')}
-                    className="flex-1 py-5 bg-green-500 text-white rounded-full text-sm font-black uppercase tracking-widest hover:bg-green-600 transition-all shadow-xl shadow-green-500/20"
-                  >
-                    Complete Fulfillment
-                  </button>
-                )}
-                {selectedOrder.status === 'out_for_delivery' && (
-                  <button
-                    onClick={() => updateStatus(selectedOrder.id, 'done')}
-                    className="flex-1 py-5 bg-green-500 text-white rounded-full text-sm font-black uppercase tracking-widest hover:bg-green-600 transition-all shadow-xl shadow-green-500/20"
-                  >
-                    Mark Delivered
-                  </button>
-                )}
-              </div>
+              {selectedActions && (
+                <button
+                  onClick={() => updateStatus(selectedOrder.id, selectedActions.next)}
+                  disabled={loadingId !== null}
+                  className="min-h-12 flex-1 rounded-full bg-zinc-950 px-4 py-3 text-sm font-black uppercase tracking-widest text-white shadow-xl shadow-zinc-950/10 transition-colors hover:bg-primary hover:text-primary-foreground disabled:opacity-50 sm:py-5"
+                >
+                  {loadingId === selectedOrder.id ? 'Processing...' : selectedActions.label}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setPrintOrder(selectedOrder)}
@@ -850,18 +864,21 @@ export default function OrdersClient({ initialOrders, tenantId, amberThreshold, 
               >
                 Print
               </button>
-              <button 
-                onClick={() => updateStatus(selectedOrder.id, 'cancelled')}
-                className="min-h-12 rounded-full px-6 py-3 text-sm font-black uppercase tracking-widest text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-500 sm:px-10 sm:py-5"
-              >
-                Cancel
-              </button>
+              {selectedActions?.canCancel && (
+                <button
+                  onClick={() => updateStatus(selectedOrder.id, 'cancelled')}
+                  disabled={loadingId !== null}
+                  className="min-h-12 rounded-full px-6 py-3 text-sm font-black uppercase tracking-widest text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-500 disabled:opacity-50 sm:px-10 sm:py-5"
+                >
+                  Cancel Order
+                </button>
+              )}
             </div>
           </div>
         </div>
         </ModalPortal>
       )}
-      {printOrder && <PrintTicket order={printOrder} restaurantName={restaurantName} timeZone={timeZone} formatMoney={fmtMoney} onDone={clearPrint} />}
+      {printOrder && <PrintTicket order={printOrder} restaurantName={restaurantName} timeZone={timeZone} formatMoney={fmtMoney} locale={locale} onDone={clearPrint} />}
     </div>
   )
 }

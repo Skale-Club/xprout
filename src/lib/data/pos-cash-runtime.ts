@@ -1,0 +1,143 @@
+import { getOwnedPrincipal } from '@/lib/auth/owned-principal-runtime'
+import { ownedAuthSelected } from '@/lib/auth/owned-principal'
+import { getEffectiveTenant } from '@/lib/get-effective-tenant'
+import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
+import { restaurantPosLocale } from '@/lib/orders/pos-locale'
+import { registerCloseCsv } from '@/lib/orders/register-csv'
+import { readNativeTenantCapabilities } from './tenant-plan'
+import { orderTransaction } from './orders-runtime'
+import { OrderDataError, orderPaymentEvidenceColumns, ordersDataOwned, type OrderQuery } from './orders'
+import { sharedRuntimePool } from './shared-pool'
+import { CASH_COLLECTIBLE_STATUSES, cashOrderTotalMinor, mutateCashRegister, readCashRegister, type CashRegisterContext, type CashRegisterOperation } from './pos-cash-register'
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const pilotLocations = (tenantId: string) => (process.env.POS_CASH_PILOTS ?? '').split(',')
+  .map(entry => entry.trim().split(':'))
+  .filter(([tenant, location, ...rest]) => tenant === tenantId && UUID.test(location ?? '') && rest.length === 0)
+  .map(([, location]) => location)
+
+export function cashRegisterAvailable(tenantId: string) {
+  return ordersDataOwned() && ownedAuthSelected() && !isPlayReviewTenantId(tenantId) && pilotLocations(tenantId).length > 0
+}
+
+export function cashRegisterLocations(tenantId: string) {
+  return cashRegisterAvailable(tenantId) ? pilotLocations(tenantId) : []
+}
+
+type RegisterActor = Omit<CashRegisterContext, 'locationId'>
+
+export async function getRegisterActor(): Promise<RegisterActor & { restaurantName: string }> {
+  const tenant = await getEffectiveTenant()
+  if (!tenant || tenant.role === 'customer' || !cashRegisterAvailable(tenant.tenantId)) {
+    throw new OrderDataError(404, 'Cash register is unavailable')
+  }
+  const principal = await getOwnedPrincipal()
+  if (!principal || principal.mustChangePassword) throw new OrderDataError(401, 'Sign in to open the cash register')
+  return { actorId: principal.userId, tenantId: tenant.tenantId, role: tenant.role, restaurantName: tenant.name }
+}
+
+function registerTransaction<T>(write: boolean, operation: (query: OrderQuery) => Promise<T>) {
+  return orderTransaction(sharedRuntimePool('ORDERS'), write, operation)
+}
+
+async function ensureRegisterAccess(query: OrderQuery, actor: RegisterActor) {
+  if (!(await readNativeTenantCapabilities(query, actor.tenantId)).waiterOrdering) {
+    throw new OrderDataError(403, 'Cash register requires staff ordering to be enabled')
+  }
+}
+
+export function registerSetup(actor: RegisterActor) {
+  return registerTransaction(false, async query => {
+    await ensureRegisterAccess(query, actor)
+    const locations = (await query(`SELECT id,name FROM public.locations
+      WHERE tenant_id=$1 AND is_active AND id=ANY($2::uuid[]) ORDER BY name,id`,
+      [actor.tenantId, pilotLocations(actor.tenantId)])).rows.map(row => ({ id: String(row.id), name: String(row.name) }))
+    const settings = (await query('SELECT currency,country FROM public.tenant_settings WHERE tenant_id=$1', [actor.tenantId])).rows
+    const currency = String(settings[0]?.currency ?? '').toUpperCase()
+    if (settings.length !== 1 || !/^[A-Z]{3}$/.test(currency)) throw new OrderDataError(503, 'Restaurant currency must be verified')
+    const locale = restaurantPosLocale(typeof settings[0]?.country === 'string' ? settings[0].country : null, currency)
+    return { locations, currency, locale }
+  })
+}
+
+async function registerSnapshot(query: OrderQuery, context: CashRegisterContext, focusOrderId?: string) {
+  const drawer = await readCashRegister(query, context)
+  if (!drawer) return { shift: null, lastClose: null, eligible: [], refundable: [], recent: [], currency: null }
+  const recent = (await query(`SELECT id,kind,amount_minor,reason,created_at FROM public.pos_cash_entries
+    WHERE tenant_id=$1 AND location_id=$2 AND drawer_id=$3 ORDER BY created_at DESC,id DESC LIMIT 25`,
+    [context.tenantId, context.locationId, drawer.id])).rows.map(row => ({
+    id: String(row.id), type: String(row.kind), amountMinor: Number(row.amount_minor),
+    reason: typeof row.reason === 'string' ? row.reason : null, createdAt: row.created_at,
+  }))
+  const eligible = drawer.state === 'open' ? (await query(`SELECT id,total::text FROM public.orders
+    WHERE tenant_id=$1 AND location_id=$2 AND lower(currency)=lower($3)
+      AND status=ANY($4::text[])
+      AND payment_intent_id IS NULL AND payment_confirmed_at IS NULL AND cash_collection_id IS NULL AND total > 0
+    ORDER BY (id=$5::uuid) DESC NULLS LAST,created_at DESC,id DESC LIMIT 100`,
+    [context.tenantId, context.locationId, drawer.currency, CASH_COLLECTIBLE_STATUSES, focusOrderId ?? null])).rows.flatMap(row => {
+    const id = String(row.id)
+    try {
+      return [{ id, totalMinor: cashOrderTotalMinor(row.total, drawer.currency), label: `#${id.slice(0, 8).toUpperCase()}` }]
+    } catch (error) {
+      if (error instanceof OrderDataError) return []
+      throw error
+    }
+  }) : []
+  const refundsReady = drawer.state === 'open' && context.role !== 'store-staff'
+    && (await orderPaymentEvidenceColumns(query)).includes('cash_refunded_minor')
+  const refundable = refundsReady ? (await query(`SELECT o.id,
+      original.amount_minor - o.cash_refunded_minor AS remaining_minor FROM public.orders o
+    JOIN public.pos_cash_entries original ON original.id=o.cash_collection_id AND original.tenant_id=o.tenant_id
+      AND original.location_id=o.location_id AND original.order_id=o.id AND original.kind='collect'
+    JOIN public.pos_cash_drawers source ON source.id=original.drawer_id AND source.tenant_id=original.tenant_id
+      AND source.location_id=original.location_id AND source.currency=$3
+    WHERE o.tenant_id=$1 AND o.location_id=$2 AND original.amount_minor > o.cash_refunded_minor
+    ORDER BY (o.id=$4::uuid) DESC NULLS LAST,original.created_at DESC,o.id DESC LIMIT 100`,
+    [context.tenantId, context.locationId, drawer.currency, focusOrderId ?? null])).rows.map(row => ({
+    id: String(row.id), remainingMinor: Number(row.remaining_minor), label: `#${String(row.id).slice(0, 8).toUpperCase()}`,
+  })) : []
+  return {
+    shift: drawer.state === 'open' ? { id: drawer.id, openingMinor: drawer.openingMinor, expectedMinor: drawer.expectedMinor, currency: drawer.currency } : null,
+    lastClose: drawer.state === 'closed' ? { varianceMinor: drawer.differenceMinor, countedMinor: drawer.countedMinor, closedAt: drawer.closedAt, currency: drawer.currency } : null,
+    eligible, refundable, recent, currency: drawer.currency,
+  }
+}
+
+export async function registerRequest(locationId: string, operation?: CashRegisterOperation, focusOrderId?: string) {
+  const actor = await getRegisterActor()
+  if (!pilotLocations(actor.tenantId).includes(locationId)) throw new OrderDataError(404, 'Register location is unavailable')
+  const context = { ...actor, locationId }
+  return registerTransaction(Boolean(operation), async query => {
+    await ensureRegisterAccess(query, actor)
+    const updated = operation ? await mutateCashRegister(query, context, operation) : null
+    const result = updated ? {
+      entryId: updated.entry.id,
+      createdAt: updated.entry.createdAt,
+      appliedMinor: updated.entry.amountMinor,
+      receivedMinor: updated.entry.receivedMinor ?? undefined,
+      changeMinor: updated.entry.changeMinor ?? undefined,
+      varianceMinor: updated.drawer.differenceMinor ?? undefined,
+      currency: updated.drawer.currency,
+    } : undefined
+    return { register: await registerSnapshot(query, context, focusOrderId), result }
+  })
+}
+
+export async function exportRegisterClose(locationId: string) {
+  const actor = await getRegisterActor()
+  if (!pilotLocations(actor.tenantId).includes(locationId)) throw new OrderDataError(404, 'Register location is unavailable')
+  if (actor.role === 'store-staff') throw new OrderDataError(403, 'A manager must export cash closes')
+  return registerTransaction(false, async query => {
+    await ensureRegisterAccess(query, actor)
+    const drawer = (await query(`SELECT id AS drawer_id, location_id, currency, opened_at, opened_by, closed_at, closed_by,
+      opening_minor, expected_minor, counted_minor, difference_minor FROM public.pos_cash_drawers
+      WHERE tenant_id=$1 AND location_id=$2 AND closed_at IS NOT NULL ORDER BY closed_at DESC,id DESC LIMIT 1`,
+    [actor.tenantId, locationId])).rows[0]
+    if (!drawer) throw new OrderDataError(404, 'There are no closed shifts at this location')
+    const entries = (await query(`SELECT id AS entry_id, kind, actor_id, created_at, order_id, amount_minor, received_minor,
+      change_minor, reason FROM public.pos_cash_entries WHERE tenant_id=$1 AND location_id=$2 AND drawer_id=$3
+      ORDER BY created_at,id LIMIT 10001`, [actor.tenantId, locationId, drawer.drawer_id])).rows
+    if (entries.length > 10000) throw new OrderDataError(503, 'This close exceeds the export capacity')
+    return { drawerId: String(drawer.drawer_id), csv: registerCloseCsv(drawer, entries) }
+  })
+}

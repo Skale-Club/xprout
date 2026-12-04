@@ -19,6 +19,7 @@ import PrivateMenuWrapper from '@/components/menu/PrivateMenuWrapper'
 import type { Metadata } from 'next'
 import { getPublicMenuBase, loadPublicMenuData, withMenuPrices } from '@/lib/menu/public-menu-data'
 import { parseTableParam } from '@/lib/service-modes'
+import { parseTableLocationParam } from '@/lib/menu/table-context'
 import { computePrimaryForeground, safeCssColor } from '@/lib/color-utils'
 import JsonLdScript from '@/components/seo/JsonLdScript'
 import { loadTenantSite } from '@/lib/site/runtime'
@@ -41,7 +42,7 @@ import {
 
 interface Props {
   params: Promise<{ slug: string; menuSlug: string }>
-  searchParams: Promise<{ lang?: string; view?: string; table?: string; dish?: string; preview?: string; feed_preview?: string }>
+  searchParams: Promise<{ lang?: string; view?: string; table?: string; location?: string; dish?: string; preview?: string; feed_preview?: string }>
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -95,7 +96,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function PublicMenuSlugPage({ params, searchParams }: Props) {
   const { slug, menuSlug } = await params
-  const { lang, view, table: tableParam, dish, preview, feed_preview } = await searchParams
+  const { lang, view, table: tableParam, location: tableLocationParam, dish, preview, feed_preview } = await searchParams
 
   // All queries in four parallel stages (src/lib/menu/public-menu-data.ts).
   // LOC-03: the second segment is a location slug first, else a menu slug.
@@ -105,6 +106,7 @@ export default async function PublicMenuSlugPage({ params, searchParams }: Props
     // The table this link belongs to (QR code / NFC tag: ?table=<id>): guests
     // order to it, or call a waiter / ask for the bill from it.
     tableId: parseTableParam(tableParam),
+    tableLocationId: parseTableLocationParam(tableLocationParam),
     // Private menus gate on a phone-verified session; the loader checks it on
     // every request and returns no content without it (see below).
   })
@@ -235,6 +237,7 @@ export default async function PublicMenuSlugPage({ params, searchParams }: Props
       publicNap={location ? { name: `${tenant.name} – ${location.name}`, address: location.address, city: location.city, phone: location.phone } : undefined}
       table={capabilities.guestOrdering ? table : null}
       waiterCallTable={capabilities.waiterCalls ? table : null}
+      tableLocation={data.tableLocation}
     />
   )
 

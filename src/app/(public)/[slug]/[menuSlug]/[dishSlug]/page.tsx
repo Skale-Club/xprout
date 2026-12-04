@@ -16,6 +16,8 @@ import { dishJsonLd } from '@/lib/menu/dish-pages'
 import { dishFeature } from '@/lib/menu/dish-tags'
 import { loadPublicMenuData, withMenuPrices } from '@/lib/menu/public-menu-data'
 import { loadLocalNavigation } from '@/lib/menu/local-navigation'
+import { parseTableParam } from '@/lib/service-modes'
+import { parseTableLocationParam, withTableContext } from '@/lib/menu/table-context'
 import { loadTenantSite } from '@/lib/site/runtime'
 import { siteRobots } from '@/lib/site/indexability'
 import { siteFooterBrand } from '@/lib/site/footer-brand'
@@ -28,7 +30,7 @@ import DishMedia from '@/components/menu/DishMedia'
 
 type Props = {
   params: Promise<{ slug: string; menuSlug: string; dishSlug: string }>
-  searchParams?: Promise<{ lang?: string }>
+  searchParams?: Promise<{ lang?: string; table?: string; location?: string }>
 }
 
 async function loadDish(params: Props['params'], requestedLang?: string | null) {
@@ -65,7 +67,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
  * in place of the dish list. Owner rule: no menu button on this page; the breadcrumb leads back.
  */
 export default async function DishPage({ params, searchParams }: Props) {
-  const found = await loadDish(params, (await searchParams)?.lang)
+  const query = await searchParams
+  const found = await loadDish(params, query?.lang)
   if (!found) {
     // A dish under a renamed menu's old address, once that menu is gone.
     const { slug, menuSlug, dishSlug } = await params
@@ -99,18 +102,19 @@ export default async function DishPage({ params, searchParams }: Props) {
   // The menu around the dish: the same data the menu page reads (cached), so the header, footer,
   // order and checkout behave exactly as there. loadPublicDish already refused private menus.
   const [data, pageLinks, navigation] = await Promise.all([
-    loadPublicMenuData({ slug: found.slug, menuSlug: found.menuSlug, tableId: null }),
+    loadPublicMenuData({ slug: found.slug, menuSlug: found.menuSlug, tableId: parseTableParam(query?.table), tableLocationId: parseTableLocationParam(query?.location) }),
     loadPublicPageNav(tenant).catch(() => []),
     loadLocalNavigation(tenant.id, site.baseUrl).catch(() => []),
   ])
   if (data.kind !== 'menu' || !data.menu) notFound()
   const priced = withMenuPrices(data)
+  const menuLink = (href: string) => withTableContext(href, data.table?.id, data.tableLocation?.id)
 
   const dishContent = <>
     <nav aria-label="Breadcrumb" className="mb-5 flex min-w-0 items-center gap-2 text-[14px] text-zinc-500 sm:mb-8">
-      <a href={base || '/'} className="shrink-0 underline-offset-4 hover:text-zinc-900 hover:underline">{tenant.name}</a>
+      <a href={menuLink(base || '/')} className="shrink-0 underline-offset-4 hover:text-zinc-900 hover:underline">{tenant.name}</a>
       <span aria-hidden="true" className="text-zinc-300">/</span>
-      <a href={menuUrl} className="shrink-0 underline-offset-4 hover:text-zinc-900 hover:underline">{menuName}</a>
+      <a href={menuLink(menuUrl)} className="shrink-0 underline-offset-4 hover:text-zinc-900 hover:underline">{menuName}</a>
       <span aria-hidden="true" className="hidden text-zinc-300 sm:inline">/</span>
       <span aria-current="page" className="hidden truncate text-zinc-800 sm:inline">{product.name}</span>
     </nav>
@@ -163,7 +167,7 @@ export default async function DishPage({ params, searchParams }: Props) {
         <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-6 md:grid-cols-4">
           {related.map(dish => (
             <li key={dish.id}>
-              <a href={`${menuUrl}/${dish.slug}`} className="group block">
+              <a href={menuLink(`${menuUrl}/${dish.slug}`)} className="group block">
                 <span className="block overflow-hidden rounded-2xl bg-zinc-100 shadow-card ring-1 ring-black/5">
                   <DeliveryImage src={toPublicAssetUrl(dish.image_url)} alt="" width={480} height={480}
                     sizes="(max-width: 767px) calc(50vw - 28px), 230px"
@@ -203,6 +207,9 @@ export default async function DishPage({ params, searchParams }: Props) {
       chatAddonSuggestionsEnabled={data.chatAddonSuggestionsEnabled}
       chatAddonHistoryEnabled={data.chatAddonHistoryEnabled}
       capabilities={data.capabilities}
+      table={data.capabilities.guestOrdering ? data.table : null}
+      waiterCallTable={data.capabilities.waiterCalls ? data.table : null}
+      tableLocation={data.tableLocation}
       pageLinks={pageLinks}
       navigationLinks={navigation}
       canonicalBaseUrl={site.baseUrl}

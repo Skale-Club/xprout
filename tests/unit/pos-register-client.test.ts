@@ -1,0 +1,97 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import RegisterClient, { parseRegisterAmount, validateCashRefund } from '@/app/(admin)/orders/register/RegisterClient'
+import { CashReceipt, CASH_RECEIPT_PRINT_CSS } from '@/app/(admin)/orders/register/CashReceipt'
+import { formatRegisterAmount, REGISTER_COPY, registerErrorMessage } from '@/app/(admin)/orders/register/register-copy'
+
+describe('cash register amount entry', () => {
+  it.each([['0', 0], [' 12.03 ', 1203], ['12,5', 1250], ['.7', 70], ['21.', 2100]] as const)(
+    'parses %s directly into integer cents', (input, minor) => {
+      expect(parseRegisterAmount(input, 100)).toBe(minor)
+    },
+  )
+
+  it.each(['', '19.002', '2,000.50', '-1', '1e5', '1152921504606846976'])(
+    'rejects invalid money input %s', input => {
+      expect(parseRegisterAmount(input, 100)).toBeNull()
+    },
+  )
+
+  it('uses whole minor units for a zero-decimal currency', () => {
+    expect(parseRegisterAmount('1200', 1)).toBe(1200)
+    expect(parseRegisterAmount('12.00', 1)).toBeNull()
+  })
+
+  it('accepts all minor digits of a three-decimal currency', () => {
+    expect(parseRegisterAmount('7.012', 1000)).toBe(7012)
+    expect(parseRegisterAmount('7.0124', 1000)).toBeNull()
+  })
+
+  it('renders the branch chooser and drawer loading state before operations are available', () => {
+    const html = renderToStaticMarkup(createElement(RegisterClient, {
+      locations: [{ id: 'north', name: 'North Branch' }, { id: 'south', name: 'South Branch' }],
+      currency: 'USD', canManage: true, recoveryScope: 'tenant:actor', initialLocationId: 'south',
+    }))
+    expect(html).toContain('North Branch')
+    expect(html).toContain('South Branch')
+    expect(html).toMatch(/value="south" selected="">South Branch/)
+    expect(html).toContain('Refreshing register')
+    expect(html).not.toContain('Record cash payment')
+  })
+})
+
+describe('cash refund entry', () => {
+  const order = { id: 'order', label: '#ORDER', remainingMinor: 725 }
+
+  it('accepts both a partial refund and the full remaining amount', () => {
+    expect(validateCashRefund(1, 'Wrong item', order)).toBeNull()
+    expect(validateCashRefund(725, 'Wrong item', order)).toBeNull()
+  })
+
+  it('rejects an amount above the remaining cash or a zero amount', () => {
+    expect(validateCashRefund(726, 'Wrong item', order)).toMatch(/exceeds/)
+    expect(validateCashRefund(0, 'Wrong item', order)).toMatch(/greater than zero/)
+  })
+
+  it('requires a currently refundable order and a nonblank reason', () => {
+    expect(validateCashRefund(725, 'Wrong item')).toMatch(/choose a refundable/i)
+    expect(validateCashRefund(725, '   ', order)).toMatch(/enter a reason/i)
+  })
+})
+
+describe('Brazilian cash register and paper receipt', () => {
+  const locations = [{ id: 'unit-a', name: 'Unidade Centro' }]
+
+  it('defaults to Brazilian Portuguese for BRL and respects the explicit locale for other currencies', () => {
+    const ptProps = { locations, currency: 'BRL', canManage: true, recoveryScope: 'tenant:actor' }
+    const pt = renderToStaticMarkup(createElement(RegisterClient, ptProps))
+    const en = renderToStaticMarkup(createElement(RegisterClient, { ...ptProps, locale: 'en-US' }))
+    expect(pt).toContain('lang="pt-BR"')
+    expect(pt).toContain('Atualizando o caixa')
+    expect(pt).toContain('Unidade Centro')
+    expect(en).toContain('Cash register')
+    expect(formatRegisterAmount(123456, 'BRL', 'pt-BR')).toMatch(/R\$\s1\.234,56/)
+    expect(formatRegisterAmount(123456, 'USD', 'pt-BR')).toMatch(/US\$\s1\.234,56/)
+  })
+
+  it('localizes refund validation and known errors with a translated fallback', () => {
+    const { load } = REGISTER_COPY['pt-BR'].error
+    expect(validateCashRefund(100, '', undefined, 'pt-BR')).toMatch(/pedido pago em dinheiro/)
+    expect(registerErrorMessage({ error: 'Invalid cash amount' }, load, 'pt-BR')).toBe('Valor em dinheiro inválido.')
+    expect(registerErrorMessage({ error: 'Unknown message from server' }, load, 'pt-BR')).toBe(load)
+  })
+
+  it('prints only payment details within the width available on an 80 mm roll', () => {
+    const markup = renderToStaticMarkup(createElement(CashReceipt, {
+      receipt: { entryId: 'receipt-123', orderId: 'ab12cd34-order', appliedMinor: 3125, receivedMinor: 4000, changeMinor: 875, currency: 'BRL', createdAt: '2026-12-04T20:30:00Z' },
+      locale: 'pt-BR', restaurantName: 'Casa do Pão', locationName: locations[0].name,
+    }))
+    for (const text of ['Casa do Pão', 'Unidade Centro', 'Comprovante de pagamento', 'Sem valor fiscal', 'Pedido #AB12CD34', '#receipt-123', 'Valor pago', 'Dinheiro recebido', 'Troco', '31,25', '40,00', '8,75']) {
+      expect(markup).toContain(text)
+    }
+    expect(markup).toContain('dateTime="2026-12-04T20:30:00Z"')
+    expect(CASH_RECEIPT_PRINT_CSS).toContain('max-width: 72mm')
+    expect(CASH_RECEIPT_PRINT_CSS).toContain('body > *:not(.cash-receipt-portal)')
+  })
+})

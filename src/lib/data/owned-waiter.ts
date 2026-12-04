@@ -1,5 +1,11 @@
 import type { AdminMenuQuery } from './admin-menus'
 
+export async function readWaiterTableOrders(query: AdminMenuQuery, tenantId: string) {
+  const result = await query(`SELECT id,table_id,table_name,location_id,status FROM public.orders WHERE tenant_id=$1
+    AND status IN ('pending','paid','preparing','ready') AND table_name IS NOT NULL LIMIT 1001`, [tenantId])
+  return result.rows.length > 1000 ? null : result.rows
+}
+
 /**
  * Everything the waiter screen reads, from the owned database. One tenant by
  * slug; bounded lists. No Supabase client: the legacy copy is stale.
@@ -10,6 +16,7 @@ export async function readOwnedWaiterData(query: AdminMenuQuery, slug: string) {
   if (tenants.rows.length !== 1) return null
   const tenant = tenants.rows[0] as { id: string; name: string; slug: string; settings: Record<string, unknown> | null }
   const tables = await query(`SELECT to_jsonb(r) AS row FROM public.restaurant_tables r WHERE r.tenant_id=$1 AND r.is_active ORDER BY r.position,r.id LIMIT 1001`, [tenant.id])
+  const locations = await query('SELECT id,name FROM public.locations WHERE tenant_id=$1 AND is_active ORDER BY name,id', [tenant.id])
   // Default menu, else the first active one (same fallback as the public menu).
   const menus = await query(`SELECT id FROM public.menus WHERE tenant_id=$1 AND is_active ORDER BY is_default DESC,position,id LIMIT 1`, [tenant.id])
   const menuId = (menus.rows[0]?.id as string | undefined) ?? null
@@ -22,12 +29,12 @@ export async function readOwnedWaiterData(query: AdminMenuQuery, slug: string) {
   const ingredients = productIds.length ? await query(`SELECT to_jsonb(pi) || jsonb_build_object('ingredient',to_jsonb(i)) AS row
     FROM public.product_ingredients pi JOIN public.ingredients i ON i.id=pi.ingredient_id
     WHERE pi.product_id=ANY($1::uuid[]) ORDER BY pi.position LIMIT 10001`, [productIds]) : { rows: [] }
-  const orders = await query(`SELECT id,table_name,status FROM public.orders WHERE tenant_id=$1
-    AND status IN ('pending','paid','preparing','ready') AND table_name IS NOT NULL LIMIT 1001`, [tenant.id])
+  const activeOrders = await readWaiterTableOrders(query, tenant.id)
   return {
     tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug }, settings: tenant.settings,
     tables: tables.rows.map(r => r.row), categories: categories.rows.map(r => r.row), products: products.rows.map(r => r.row),
     groups: groups.rows.map(r => r.row as { product_id: string }), ingredients: ingredients.rows.map(r => r.row as { product_id: string }),
-    activeOrders: orders.rows,
+    activeOrders,
+    locations: locations.rows,
   }
 }

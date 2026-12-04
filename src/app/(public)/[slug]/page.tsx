@@ -3,7 +3,7 @@ import { siteFooterBrand } from '@/lib/site/footer-brand'
 import { BRAND_PRIMARY } from '@/lib/brand'
 export const revalidate = 60
 
-import { notFound, permanentRedirect } from 'next/navigation'
+import { notFound, permanentRedirect, redirect } from 'next/navigation'
 import { sanitizeTenantForClient } from '@/lib/tenant-public'
 import MenuPage from '@/components/menu/MenuPage'
 import BranchPicker from '@/components/menu/BranchPicker'
@@ -19,6 +19,7 @@ import { dishPath, isIndexableDish } from '@/lib/menu/dish-pages'
 import type { Product } from '@/types/database'
 import PrivateMenuWrapper from '@/components/menu/PrivateMenuWrapper'
 import { parseTableParam } from '@/lib/service-modes'
+import { parseTableLocationParam } from '@/lib/menu/table-context'
 import { computePrimaryForeground, safeCssColor } from '@/lib/color-utils'
 import {
   getCanonicalUrl,
@@ -32,7 +33,7 @@ import {
 
 interface Props {
   params: Promise<{ slug: string }>
-  searchParams: Promise<{ lang?: string; view?: string; table?: string; dish?: string; preview?: string; feed_preview?: string }>
+  searchParams: Promise<{ lang?: string; view?: string; table?: string; location?: string; dish?: string; preview?: string; feed_preview?: string }>
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -78,7 +79,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function PublicMenuPage({ params, searchParams }: Props) {
   const { slug } = await params
-  const { lang, view, table: tableParam, dish, preview, feed_preview } = await searchParams
+  const { lang, view, table: tableParam, location: tableLocationParam, dish, preview, feed_preview } = await searchParams
 
   // All queries in four parallel stages (src/lib/menu/public-menu-data.ts).
   const data = await loadPublicMenuData({
@@ -86,10 +87,20 @@ export default async function PublicMenuPage({ params, searchParams }: Props) {
     // The table this link belongs to (QR code / NFC tag: ?table=<id>): guests
     // order to it, or call a waiter / ask for the bill from it.
     tableId: parseTableParam(tableParam),
+    tableLocationId: parseTableLocationParam(tableLocationParam),
   })
   if (data.kind === 'not_found') notFound()
 
   const { tenant } = data
+  if (data.table?.location_id && data.tableLocation?.slug) {
+    const site = await loadTenantSite(slug, `/${slug}`)
+    const base = (site?.baseUrl ?? getCanonicalUrl(tenant, '/')).replace(/\/$/, '')
+    const query = new URLSearchParams({ table: data.table.id })
+    if (view === 'feed' || view === 'list') query.set('view', view)
+    if (typeof lang === 'string') query.set('lang', lang)
+    if (typeof dish === 'string') query.set('dish', dish)
+    redirect(`${base}/${data.tableLocation.slug}?${query}`)
+  }
 
   // LOC-03: 2+ active locations → branch picker
   if (data.kind === 'branches') {
@@ -110,7 +121,10 @@ export default async function PublicMenuPage({ params, searchParams }: Props) {
           tenantName={tenant.name}
           tenantSlug={slug}
           locations={data.locations}
-          initialView={view === 'feed' ? 'feed' : 'list'}
+          initialView={view === 'feed' || view === 'list' ? view : undefined}
+          initialLanguage={lang}
+          tableId={data.table?.id}
+          tableLocationId={data.tableLocation?.id}
           canonicalBaseUrl={baseUrl}
           navigationLinks={[...navigation, ...pageLinks.map(link => ({ title: link.title, href: `${baseUrl}/${link.slug}` }))]}
         />
@@ -176,6 +190,7 @@ export default async function PublicMenuPage({ params, searchParams }: Props) {
       canonicalBaseUrl={site?.baseUrl ?? canonicalUrl}
       table={capabilities.guestOrdering ? table : null}
       waiterCallTable={capabilities.waiterCalls ? table : null}
+      tableLocation={data.tableLocation}
     />
   )
 

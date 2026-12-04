@@ -17,6 +17,17 @@ const render = (extra: Record<string, unknown> = {}) => renderToStaticMarkup(cre
 }))
 
 describe('kitchen ticket', () => {
+  it('uses payment evidence independently of kitchen progress', () => {
+    expect(render()).toContain('Pay at the counter')
+    for (const status of ['preparing', 'ready', 'done', 'cancelled']) {
+      expect(render({ status, payment_intent_id: 'pi_example' })).toContain('Payment unverified')
+    }
+    expect(render({ status: 'paid' })).toContain('Payment confirmed')
+    expect(render({ status: 'preparing', payment_confirmed_at: '2026-11-16T18:05:00Z' })).toContain('Payment confirmed')
+    expect(render({ status: 'preparing', cash_collection_id: 'fixture' })).toContain('Cash received')
+    expect(render({ status: 'preparing', cash_collection_id: 'fixture', cash_refunded_minor: 300 })).toContain('Cash refund recorded')
+    expect(render({ status: 'payment_failed' })).toContain('Payment not confirmed')
+  })
   it('prints what the kitchen needs, large and plain', () => {
     const html = render()
     for (const part of ['Joe Diner', '#A1B2C3D4', 'DELIVERY', 'Maria', 'ASAP', 'Placed 1:05 PM', '2× Burger', 'Size: Large', 'No Onion', 'NOTE: No sauce &lt;b&gt;', '1 Main St, Apt 2', '10001 New York', 'Ring twice']) {
@@ -31,5 +42,13 @@ describe('kitchen ticket', () => {
     expect(html).not.toContain('ASAP')
     expect(html).toContain('DINE IN · Table 4')
     expect(html).not.toContain('1 Main St')
+  })
+
+  it('renders the Brazilian kitchen copy and preserves payment uncertainty', () => {
+    const html = renderToStaticMarkup(createElement(KitchenTicket, {
+      order: { ...order, status: 'preparing' } as never, restaurantName: 'Restaurante', timeZone: 'America/Sao_Paulo',
+      formatMoney: value => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value), locale: 'pt-BR',
+    }))
+    for (const label of ['ENTREGA', 'OBS', 'Sem Onion', 'Pagamento a verificar', '36,16']) expect(html).toContain(label)
   })
 })

@@ -27,15 +27,11 @@ import { createOrderSchema, describeInputError, orderFingerprint, parseIdempoten
 import { withApi } from '@/lib/observability/with-api'
 import { log } from '@/lib/observability/log'
 import { ordersDataOwned, OrderDataError, assertUnambiguousOrderOptionPricing, type OrderPriceGroup, type OwnedOrderRepository } from '@/lib/data/orders'
-import { withOwnedOrders } from '@/lib/data/orders-runtime'
+import { readLegacyKdsOrders, withOwnedOrders } from '@/lib/data/orders-runtime'
 import { paymentsDataOwned } from '@/lib/data/payments'
 import { ownedAuthSelected, OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
 
-// KDS query bounds (shared intent with orders/page.tsx). A kitchen board only
-// needs recent orders; older history lives elsewhere.
-const ORDERS_WINDOW_MS = 2 * 24 * 60 * 60 * 1000 // 48h
-const ORDERS_MAX_ROWS = 500
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 type OrderType = 'dine_in' | 'pickup' | 'delivery'
@@ -290,13 +286,27 @@ async function handlePOST(request: Request) {
       let tableId: string | null = null
       let tableName: string | null = isStaffOrder ? (rawTableName?.trim().slice(0, 80) || null) : null
       if (requestedTableId && orderType === 'dine_in') {
-        const { data: table } = owned ? await owned.table(requestedTableId) : await service!
+        const { data: table, error: tableError } = owned ? await owned.table(requestedTableId) : await service!
           .from('restaurant_tables')
-          .select('id, name')
+          .select('*')
           .eq('id', requestedTableId)
           .eq('tenant_id', tenant_id)
           .eq('is_active', true)
           .maybeSingle()
+        if (tableError) return NextResponse.json({ error: 'Could not verify the table' }, { status: 503 })
+        if (!table && isStaffOrder) return NextResponse.json({ error: 'This table is unavailable. Reload the table list.' }, { status: 400 })
+        if (table?.location_id) {
+          if (locationId && locationId !== table.location_id) {
+            return NextResponse.json({ error: 'This table belongs to another location' }, { status: 400 })
+          }
+          if (!locationId) {
+            const { data: assigned } = owned ? await owned.location(table.location_id) : await service!
+              .from('locations').select('id').eq('tenant_id', tenant_id)
+              .eq('id', table.location_id).eq('is_active', true).maybeSingle()
+            if (!assigned) return NextResponse.json({ error: 'This table location is unavailable' }, { status: 400 })
+            locationId = assigned.id
+          }
+        }
         if (table) {
           tableId = table.id
           tableName = table.name
@@ -653,8 +663,7 @@ async function handleGET() {
     if (ordersDataOwned()) return await withOwnedOrders(effective.tenantId, false, async owned => {
       const capabilities = await owned.capabilities()
       if (!capabilities.kds) return NextResponse.json({ error: 'The kitchen display is part of the Menu + Orders plan' }, { status: 403 })
-      const cutoff = new Date(Date.now() - ORDERS_WINDOW_MS).toISOString()
-      const { data: orders } = await owned.list(effective, cutoff)
+      const { data: orders } = await owned.list(effective)
       return NextResponse.json({ orders })
     })
     const service = await createServiceClient()
@@ -663,26 +672,7 @@ async function handleGET() {
       return NextResponse.json({ error: 'The kitchen display is part of the Menu + Orders plan' }, { status: 403 })
     }
 
-    // Bound the result: without a window + limit this returns the tenant's ENTIRE
-    // order history (with items) on every 15s KDS poll, and PostgREST silently
-    // truncates at 1000 rows — so past ~1000 orders the KDS would show an
-    // arbitrary subset. A KDS is an operational board, so scope it to a recent
-    // window plus a hard cap (most-recent first).
-    const cutoff = new Date(Date.now() - ORDERS_WINDOW_MS).toISOString()
-    const { data: orders, error: ordersError } = await service
-      .from('orders')
-      .select('*, order_items(*)')
-      .eq('tenant_id', effective.tenantId)
-      .gte('created_at', cutoff)
-      .order('created_at', { ascending: false })
-      .limit(ORDERS_MAX_ROWS)
-
-    if (ordersError) {
-      log.error('orders.fetch_error', { err: ordersError })
-      return NextResponse.json({ error: 'Failed to fetch orders' }, { status: 500 })
-    }
-
-    return NextResponse.json({ orders: orders ?? [] })
+    return NextResponse.json({ orders: await readLegacyKdsOrders(service, effective.tenantId) })
   } catch (error) {
     if (error instanceof OrderDataError) return NextResponse.json({ error: error.message }, { status: error.status })
     log.error('orders.fetch_error', { err: error })

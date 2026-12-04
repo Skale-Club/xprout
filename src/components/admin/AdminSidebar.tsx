@@ -81,6 +81,7 @@ export default function AdminSidebar({
   capabilities = NO_CAPABILITIES,
   chatAvailable = false,
   ownedAuth = false,
+  cashRegister = false,
 }: {
   tenantName: string
   tenantSlug?: string
@@ -95,6 +96,7 @@ export default function AdminSidebar({
   /** The AI chat add-on is available on the plan: Chat Inbox and Settings > AI Chat. */
   chatAvailable?: boolean
   ownedAuth?: boolean
+  cashRegister?: boolean
 }) {
   const playMode = usePlayMode()
   const pathname = usePathname()
@@ -115,6 +117,7 @@ export default function AdminSidebar({
   const visibleMainItems = [
     ...mainItems,
     ...(capabilities.kds ? [ordersItem] : []),
+    ...(cashRegister ? [{ href: '/orders/register', label: 'Cash register', icon: CreditCard }] : []),
     ...(chatAvailable ? [chatInboxItem] : []),
     ...(capabilities.waiterOrdering && waiterItem ? [waiterItem] : []),
     ...(capabilities.ingredientCustomization ? [ingredientItem] : []),

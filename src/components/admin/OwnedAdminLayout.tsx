@@ -12,6 +12,7 @@ import DashboardShell from './DashboardShell'
 import DemoBanner from '@/components/demo/DemoBanner'
 import { DELETION_PATH } from '@/lib/account-deletion/copy'
 import { isPlayReviewGuestUserId, PLAY_REVIEW_TENANT_SLUG } from '@/lib/auth/play-review-config'
+import { cashRegisterAvailable } from '@/lib/data/pos-cash-runtime'
 
 export default async function OwnedAdminLayout({ children }: { children: React.ReactNode }) {
   const principal = await getOwnedPrincipal()
@@ -39,7 +40,8 @@ export default async function OwnedAdminLayout({ children }: { children: React.R
         {preview && <div className="bg-primary text-primary-foreground text-[10px] py-2 font-black uppercase tracking-widest flex items-center justify-center gap-2"><span>Viewing: {effective.name}</span><a href={exitHref} className="flex min-h-8 items-center rounded-lg bg-zinc-950 px-3 text-[9px] text-white">Exit preview</a></div>}
         <div className="min-h-0 flex-1"><AdminSidebar tenantName={effective.name} tenantSlug={effective.slug} role={principal.role}
           appName={platform?.app_name ?? BRAND_NAME} logoUrl={platform?.favicon_url} menus={context.menus}
-          activeMenuId={active?.id ?? null} capabilities={context.capabilities} chatAvailable={context.chat.available} ownedAuth /></div>
+          activeMenuId={active?.id ?? null} capabilities={context.capabilities} chatAvailable={context.chat.available}
+          cashRegister={context.capabilities.waiterOrdering && cashRegisterAvailable(effective.tenantId)} ownedAuth /></div>
         {!preview && <a href={DELETION_PATH} className="block px-6 py-3 text-sm text-zinc-300 underline hover:text-white">Request account deletion</a>}
       </div>}>{children}</DashboardShell>
     {!preview && <DemoBanner />}

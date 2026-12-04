@@ -6,8 +6,8 @@ import { arModelsByProductId } from '@/lib/menu/public-menu-model'
 
 describe('public menu cache keys and tags', () => {
   it('keys one entry per restaurant and section, case-insensitively', () => {
-    expect(menuCacheKey('Celes-Confections', undefined)).toEqual(['public-menu', 'v1', 'celes-confections', ''])
-    expect(menuCacheKey('celes-confections', 'Main')).toEqual(['public-menu', 'v1', 'celes-confections', 'main'])
+    expect(menuCacheKey('Celes-Confections', undefined)).toEqual(['public-menu', 'v3', 'celes-confections', ''])
+    expect(menuCacheKey('celes-confections', 'Main')).toEqual(['public-menu', 'v3', 'celes-confections', 'main'])
   })
 
   it('tags every entry with its restaurant and the platform', () => {
@@ -33,6 +33,7 @@ describe('menuCacheActionFor', () => {
     expect(menuCacheActionFor('HEAD', '/api/superadmin/settings')).toBeNull()
     expect(menuCacheActionFor('POST', '/api/admin/revalidate')).toBeNull()
     expect(menuCacheActionFor('POST', '/api/orders')).toBeNull()
+    expect(menuCacheActionFor('POST', '/api/admin/pos-register')).toBeNull()
     expect(menuCacheActionFor('POST', '/api/public/scan')).toBeNull()
   })
 

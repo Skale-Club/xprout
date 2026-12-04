@@ -33,6 +33,19 @@ function fixture(patch: Record<string, unknown[]> = {}) {
 }
 
 describe('independent PostgreSQL public catalog', () => {
+  it('projects table assignments only when the location column is available', async () => {
+    let ready = false
+    const { query, queries } = fixture()
+    const read: PublicMenuQuery = (sql, args) => sql.includes("table_name='restaurant_tables'") && sql.includes('information_schema.columns')
+      ? Promise.resolve({ rows: [{ row: { ready } }] }) : query(sql, args)
+    await readOwnedPublicMenu(read, 'restaurant', undefined)
+    ready = true
+    await readOwnedPublicMenu(read, 'restaurant', undefined)
+    const tables = queries.filter(({ text }) => text.includes('FROM public.restaurant_tables'))
+    expect(tables[0]?.text).not.toContain('location_id')
+    expect(tables[1]?.text).toContain("'location_id', location_id")
+    expect(tables[1]?.text).toContain('tenant_id=$1 AND is_active=true')
+  })
   it('reads the suggestions switch only once the column exists, and remembers only a positive probe', async () => {
     resetChatSwitchProbe()
     const base = fixture({ chat_addon_settings: [{ enabled: true, audio_enabled: true, text_enabled: true, suggestions_enabled: false }] }).query

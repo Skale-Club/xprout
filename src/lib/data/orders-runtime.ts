@@ -1,7 +1,9 @@
 import pg from 'pg'
+import type { createServiceClient } from '@/lib/supabase/server'
+import { KDS_HISTORY_LIMIT, KDS_WORK_LIMIT, KDS_WORK_LIMIT_MESSAGE, KDS_WORK_STATUSES, kdsHistoryCutoff, sortKdsOrders } from '../orders/kds-order-list'
 import { postgresRuntimeConfig } from './database-config'
 import { sharedRuntimePool } from './shared-pool'
-import { OrderDataError, OwnedOrderRepository, type OrderContext, type OrderQuery } from './orders'
+import { OrderDataError, OwnedOrderRepository, type KdsOrder, type OrderContext, type OrderQuery } from './orders'
 
 let pool: pg.Pool | undefined, configuration: string | undefined
 export function createOrdersPool(env: Record<string, string | undefined>) {
@@ -50,6 +52,38 @@ export const withOwnedOrders = <T>(tenantId: string, write: boolean, operation: 
 
 /** One repeatable-read snapshot for the initial server-rendered kitchen board. */
 export function readOwnedOrdersKdsPage(context: OrderContext) {
-  const cutoff = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString()
-  return withOwnedOrders(context.tenantId, false, repository => repository.kdsBootstrap(context, cutoff))
+  return withOwnedOrders(context.tenantId, false, repository => repository.kdsBootstrap(context))
+}
+
+export async function readLegacyKdsOrders(client: ReturnType<typeof createServiceClient>, tenantId: string, cutoff = kdsHistoryCutoff()) {
+  const work: KdsOrder[] = []
+  const query = () => client.from('orders').select('*, order_items(*)').eq('tenant_id', tenantId)
+    .order('id', { referencedTable: 'order_items' })
+
+  // Page by the immutable ID. Pending work can be older than the recent history
+  // window, and a server-side page cap can return fewer rows than requested.
+  let cursor: string | undefined
+  for (;;) {
+    let page = query().in('status', KDS_WORK_STATUSES).order('id').limit(500)
+    if (cursor) page = page.gt('id', cursor)
+    const { data, error } = await page.overrideTypes<KdsOrder[], { merge: false }>()
+    if (error || !data) throw new OrderDataError(503, 'Failed to load the kitchen queue')
+    if (!data.length) break
+    work.push(...data)
+    if (work.length > KDS_WORK_LIMIT) throw new OrderDataError(503, KDS_WORK_LIMIT_MESSAGE)
+    cursor = data[data.length - 1].id
+  }
+
+  const { data: history, error } = await query()
+    .gte('created_at', cutoff)
+    .or(`status.is.null,status.not.in.(${KDS_WORK_STATUSES.join(',')})`)
+    .order('created_at', { ascending: false }).order('id', { ascending: false })
+    .limit(KDS_HISTORY_LIMIT).overrideTypes<KdsOrder[], { merge: false }>()
+  if (error || !history) throw new OrderDataError(503, 'Failed to load the kitchen queue')
+
+  // A work order can become completed while the two legacy reads are in flight.
+  // Prefer the later history read when it includes the same ID.
+  const orders = new Map(work.map(order => [order.id, order]))
+  for (const order of history) orders.set(order.id, order)
+  return sortKdsOrders([...orders.values()])
 }
