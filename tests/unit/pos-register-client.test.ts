@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import RegisterClient, { parseRegisterAmount, validateCashRefund } from '@/app/(admin)/orders/register/RegisterClient'
+import RegisterClient, { parseRegisterAmount, splitTableCheck, validateCashRefund } from '@/app/(admin)/orders/register/RegisterClient'
 import { CashReceipt, CASH_RECEIPT_PRINT_CSS } from '@/app/(admin)/orders/register/CashReceipt'
 import { formatRegisterAmount, REGISTER_COPY, registerErrorMessage } from '@/app/(admin)/orders/register/register-copy'
 
@@ -60,6 +60,27 @@ describe('cash refund entry', () => {
   })
 })
 
+describe('equal table check split', () => {
+  it('assigns any remaining minor units to the last person', () => {
+    const shares = splitTableCheck(1000, 3)
+    expect(shares).toEqual({ firstMinor: 333, lastMinor: 334 })
+    expect(REGISTER_COPY['en-US'].splitShares(3, '$3.33', '$3.34')).toBe('2 × $3.33 + $3.34 (last person)')
+    expect(REGISTER_COPY['pt-BR'].splitShares(3, 'R$ 3,33', 'R$ 3,34')).toBe('2 × R$ 3,33 + R$ 3,34 (última pessoa)')
+  })
+
+  it('recalculates from the outstanding balance and people who still need to pay', () => {
+    expect(splitTableCheck(1000 - 333, 2)).toEqual({ firstMinor: 333, lastMinor: 334 })
+    expect(splitTableCheck(1000 - 400, 2)).toEqual({ firstMinor: 300, lastMinor: 300 })
+  })
+
+  it('requires two to twenty people and a positive share for everyone', () => {
+    expect(splitTableCheck(20, 20)).toEqual({ firstMinor: 1, lastMinor: 1 })
+    for (const people of [0, 1, 2.5, 21]) expect(splitTableCheck(1000, people)).toBeNull()
+    expect(splitTableCheck(2, 3)).toBeNull()
+    expect(splitTableCheck(10.25, 2)).toBeNull()
+  })
+})
+
 describe('Brazilian cash register and paper receipt', () => {
   const locations = [{ id: 'unit-a', name: 'Unidade Centro' }]
 
@@ -80,6 +101,9 @@ describe('Brazilian cash register and paper receipt', () => {
     expect(validateCashRefund(100, '', undefined, 'pt-BR')).toMatch(/pedido pago em dinheiro/)
     expect(registerErrorMessage({ error: 'Invalid cash amount' }, load, 'pt-BR')).toBe('Valor em dinheiro inválido.')
     expect(registerErrorMessage({ error: 'Unknown message from server' }, load, 'pt-BR')).toBe(load)
+    expect(registerErrorMessage({ error: 'Payment exceeds the table check balance' }, load, 'pt-BR')).toContain('saldo da conta de mesa')
+    expect(REGISTER_COPY['pt-BR'].checkRefundRecorded('R$ 2,00', 'R$ 8,67')).toBe('Estorno de R$ 2,00 em dinheiro registrado. Saldo da mesa após o estorno: R$ 8,67.')
+    expect(registerErrorMessage({ error: 'Table payment receipt not found for this check' }, load, 'pt-BR')).toContain('Comprovante de pagamento')
   })
 
   it('prints only payment details within the width available on an 80 mm roll', () => {
@@ -93,5 +117,15 @@ describe('Brazilian cash register and paper receipt', () => {
     expect(markup).toContain('dateTime="2026-12-04T20:30:00Z"')
     expect(CASH_RECEIPT_PRINT_CSS).toContain('max-width: 72mm')
     expect(CASH_RECEIPT_PRINT_CSS).toContain('body > *:not(.cash-receipt-portal)')
+  })
+
+  it('references a table check receipt and its partial amount in Portuguese', () => {
+    const markup = renderToStaticMarkup(createElement(CashReceipt, {
+      receipt: { entryId: 'table-receipt-23', tableCheckId: 'decaf123-table', appliedMinor: 1500, receivedMinor: 2000, changeMinor: 500, currency: 'BRL' },
+      locale: 'pt-BR',
+    }))
+    expect(markup).toContain('Conta da mesa #DECAF123')
+    expect(markup).toContain('15,00')
+    expect(markup).toContain('5,00')
   })
 })

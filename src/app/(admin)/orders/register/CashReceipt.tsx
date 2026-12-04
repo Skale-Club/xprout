@@ -4,14 +4,19 @@ import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { formatRegisterAmount, REGISTER_COPY, type RegisterLocale } from './register-copy'
 
-export type Receipt = {
+export type Receipt = ({ orderId: string; tableCheckId?: never } | { orderId?: never; tableCheckId: string }) & {
   entryId: string
-  orderId: string
   appliedMinor: number
   receivedMinor: number
   changeMinor: number
   currency: string
   createdAt?: string
+}
+
+export function cashReceiptReference(receipt: Receipt, locale: RegisterLocale) {
+  const copy = REGISTER_COPY[locale]
+  const id = receipt.tableCheckId ?? receipt.orderId
+  return `${receipt.tableCheckId ? copy.tableCheck : copy.order} #${id.slice(0, 8).toUpperCase()}`
 }
 
 type ReceiptProps = {
@@ -40,7 +45,7 @@ export function CashReceipt({ receipt, locale, restaurantName, locationName }: R
       <h1>{copy.receipt}</h1>
       <p className="cash-receipt-notice">{copy.nonFiscal}</p>
       <hr />
-      <p>{copy.order} #{receipt.orderId.slice(0, 8).toUpperCase()}</p>
+      <p>{cashReceiptReference(receipt, locale)}</p>
       <p>{copy.receiptNumber} #{receipt.entryId}</p>
       {date && <p><time dateTime={receipt.createdAt}>{date.toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}</time></p>}
       <hr />

@@ -12,6 +12,14 @@ To rehearse on an isolated development database, apply the owned payment-confirm
 
 A suitable rehearsal is to open with 10.00, send a counter sale priced at 12.50, receive 20.00 and check change of 7.50. Add 3.00, remove 5.00 and refund 2.00 with reasons. The drawer should show 18.50 expected. Close with 18.00 and record the reason for the −0.50 difference. Exercise a lost response after collection and retry in the same tab after reloading. The original receipt should return and the drawer should increase only once. Use synthetic tender amounts and a disposable database. Run the same walkthrough in USD and BRL with separate restaurant fixtures. Show the kitchen ticket and the buyer's receipt as independent print actions.
 
+### Shared table checks
+
+For the development rehearsal, apply `20261204175000_pos_table_checks.sql`, `20261204175100_pos_table_check_invite_replay.sql` and `20261204175200_pos_table_check_cash_refunds.sql` after the cash schema. Configure `POS_TABLE_CHECK_PILOTS` with explicit `tenant-uuid:location-uuid` entries already in `POS_CASH_PILOTS`. Assign active tables to the location and enable waiter and guest dine-in capabilities to test both channels.
+
+Open a check from the waiter screen and share its guest QR for the current party. Place guest and waiter rounds, then compare the table balance in both flows. Receive part of the balance at the register, using an exact amount or the equal split between people who still owe. A manager can reverse all or part of a cash receipt while the check is open. The register records the withdrawal against the original receipt and restores the same amount to the balance due. Transfer to another available table in the same location. The kitchen uses the destination for handoff and retains the original table on the ticket. New orders require the rotated guest invite. A repeated submission under the former invite can only recover its original accepted round. Collect the rest and close the check. On a new seating, the old invite cannot add a round. Exercise the same sequence for USD and BRL.
+
+Item-by-item allocation, combining separate checks, adjustments after a check closes, electronic tender and full offline operation remain rollout work. Regular cash order refunds continue through the existing single-order procedure.
+
 ## United States and Brazil
 
 The owner requested the United States and Brazil for the initial commercial scope. Use USD and English for the US demo and BRL and Brazilian Portuguese for the Brazil demo. Keep restaurants, subscriptions, price references, settlement, taxes and receipts scoped to their market. Subscription parity still requires an authoritative offer and matching test prices for each market.

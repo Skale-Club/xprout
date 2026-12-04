@@ -9,6 +9,7 @@ import { readOwnedWaiter } from '@/lib/data/owned-waiter-runtime'
 import { readOwnedTenantCapabilities } from '@/lib/data/tenant-plan-runtime'
 import { cashRegisterLocations } from '@/lib/data/pos-cash-runtime'
 import { restaurantPosLocale } from '@/lib/orders/pos-locale'
+import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
 import type { ServiceSettings } from '@/lib/service-modes'
 import { createClient } from '@/lib/supabase/server'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -72,6 +73,7 @@ export default async function WaiterServerPage({ params }: Props) {
         activeOrders={data.activeOrders as never[] | null}
         locations={data.locations as never[]}
         counterLocationIds={cashRegisterLocations(data.tenant.id)}
+        sharedCheckLocationIds={sharedCheckLocationIds(data.tenant.id).filter(id => cashRegisterLocations(data.tenant.id).includes(id))}
         currency={colors?.currency ?? 'USD'}
         locale={restaurantPosLocale(colors?.country, colors?.currency)}
         primaryColor={colors?.primary_color ?? BRAND_PRIMARY}

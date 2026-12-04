@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { CASH_MAX_MINOR, cashCurrencyDigits } from '../orders/cash-money'
 import { OrderDataError, orderPaymentEvidenceColumns, type OrderQuery } from './orders'
+import { readTableCheckBalance, tableCheckRefundSchemaReady, tableCheckSchemaReady } from './pos-table-checks'
 
 export type CashRegisterContext = {
   tenantId: string
@@ -14,7 +15,9 @@ export type CashRegisterOperation =
   | { type: 'open'; key: string; openingMinor: number }
   | (DrawerOperation & { type: 'cash_in' | 'cash_out'; amountMinor: number; reason: string })
   | (DrawerOperation & { type: 'collect'; orderId: string; receivedMinor: number })
+  | (DrawerOperation & { type: 'check_collect'; checkId: string; amountMinor: number; receivedMinor: number })
   | (DrawerOperation & { type: 'refund'; orderId: string; amountMinor: number; reason: string })
+  | (DrawerOperation & { type: 'check_refund'; checkId: string; receiptId: string; amountMinor: number; reason: string })
   | (DrawerOperation & { type: 'close'; countedMinor: number; reason?: string })
 
 export type CashRegisterSummary = {
@@ -38,6 +41,8 @@ export type CashRegisterEntry = {
   actorId: string
   reason: string | null
   orderId: string | null
+  tableCheckId?: string
+  remainingMinor?: number
   reversesEntryId?: string
   amountMinor: number
   receivedMinor: number | null
@@ -46,6 +51,11 @@ export type CashRegisterEntry = {
 }
 export type CashRegisterResult = { drawer: CashRegisterSummary; entry: CashRegisterEntry }
 export const CASH_COLLECTIBLE_STATUSES = ['pending', 'preparing', 'ready', 'out_for_delivery'] as const
+export const TABLE_CHECK_REFUNDABLE_MINOR = `original.amount_minor - COALESCE((
+  SELECT SUM(refund.amount_minor) FROM public.pos_cash_entries refund
+  WHERE refund.kind='check_refund' AND refund.reverses_entry_id=original.id
+    AND refund.tenant_id=original.tenant_id AND refund.location_id=original.location_id AND refund.table_check_id=original.table_check_id
+),0)`
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const drawerJson = `jsonb_build_object(
@@ -91,6 +101,16 @@ function fingerprint(operation: CashRegisterOperation, actorId: string) {
       if (operation.type === 'collect') payload.push(minor(operation.receivedMinor, 1))
       else payload.push(minor(operation.amountMinor, 1), reasonText(operation.reason, true))
       break
+    case 'check_collect':
+      if (!UUID.test(operation.checkId)) throw new OrderDataError(400, 'Invalid table check')
+      payload = [operation.drawerId.toLowerCase(), operation.checkId.toLowerCase(), minor(operation.amountMinor, 1), minor(operation.receivedMinor, 1)]
+      break
+    case 'check_refund':
+      if (!UUID.test(operation.checkId)) throw new OrderDataError(400, 'Invalid table check')
+      if (!UUID.test(operation.receiptId)) throw new OrderDataError(400, 'Invalid table payment receipt')
+      payload = [operation.drawerId.toLowerCase(), operation.checkId.toLowerCase(), operation.receiptId.toLowerCase(),
+        minor(operation.amountMinor, 1), reasonText(operation.reason, true)]
+      break
     case 'close': payload = [operation.drawerId.toLowerCase(), minor(operation.countedMinor), reasonText(operation.reason, false)]; break
     default: throw new OrderDataError(400, 'Invalid cash register operation')
   }
@@ -130,19 +150,59 @@ export async function readCashRegister(query: OrderQuery, context: CashRegisterC
 async function orderCollection(query: OrderQuery, scope: string[], orderId: string, currency: string, receivedMinor: number) {
   const evidence = await orderPaymentEvidenceColumns(query)
   const stripeConfirmation = evidence.includes('payment_confirmed_at') ? 'o.payment_confirmed_at' : 'NULL'
+  const tableCheck = evidence.includes('pos_table_check_id') ? 'o.pos_table_check_id' : 'NULL'
   const found = await query(`SELECT o.status,o.currency,o.total::text,o.payment_intent_id,
-      o.cash_collection_id,${stripeConfirmation} AS payment_confirmed_at
+      o.cash_collection_id,${stripeConfirmation} AS payment_confirmed_at,${tableCheck} AS pos_table_check_id
     FROM public.orders o WHERE o.tenant_id=$1 AND o.location_id=$2 AND o.id=$3 FOR UPDATE`, [...scope, orderId])
   const order = found.rows[0]
   if (!order) throw new OrderDataError(404, 'Order not found at this location')
   if (!CASH_COLLECTIBLE_STATUSES.some(status => status === order.status) || order.payment_intent_id !== null
-    || order.payment_confirmed_at !== null || order.cash_collection_id !== null) {
+    || order.payment_confirmed_at !== null || order.cash_collection_id !== null || order.pos_table_check_id !== null) {
     throw new OrderDataError(409, 'Order is already collected or unavailable for cash collection')
   }
   if (currencyCode(order.currency) !== currency) throw new OrderDataError(409, 'Order currency does not match the cash drawer')
   const amountMinor = cashOrderTotalMinor(order.total, currency)
   if (receivedMinor < amountMinor) throw new OrderDataError(409, 'Cash received is below the order total')
   return { amountMinor, receivedMinor, changeMinor: receivedMinor - amountMinor, orderId }
+}
+
+async function lockOpenRegisterCheck(query: OrderQuery, context: CashRegisterContext, currency: string, checkId: string) {
+  const check = await readTableCheckBalance(query, { tenantId: context.tenantId, locationId: context.locationId, checkId }, true)
+  if (!check) throw new OrderDataError(404, 'Table check not found at this location')
+  if (check.closedAt !== null) throw new OrderDataError(409, 'This table check is closed')
+  if (check.currency !== currency) throw new OrderDataError(409, 'Table check currency does not match the cash drawer')
+  return check
+}
+
+async function checkCollection(query: OrderQuery, context: CashRegisterContext, currency: string, operation: Extract<CashRegisterOperation, { type: 'check_collect' }>) {
+  if (!(await tableCheckSchemaReady(query))) throw new OrderDataError(503, 'Table check payments are unavailable')
+  const { amountMinor, receivedMinor } = operation
+  if (receivedMinor < amountMinor) throw new OrderDataError(409, 'Cash received is below the payment amount')
+  const tableCheckId = operation.checkId.toLowerCase()
+  const check = await lockOpenRegisterCheck(query, context, currency, tableCheckId)
+  if (amountMinor > check.dueMinor) throw new OrderDataError(409, 'Payment exceeds the table check balance')
+  return { amountMinor, receivedMinor, changeMinor: receivedMinor - amountMinor, tableCheckId, remainingMinor: check.dueMinor - amountMinor }
+}
+
+async function checkRefund(query: OrderQuery, context: CashRegisterContext, currency: string, operation: Extract<CashRegisterOperation, { type: 'check_refund' }>) {
+  if (!(await tableCheckRefundSchemaReady(query))) throw new OrderDataError(503, 'Table check refunds are unavailable')
+  const tableCheckId = operation.checkId.toLowerCase()
+  const receiptId = operation.receiptId.toLowerCase()
+  const check = await lockOpenRegisterCheck(query, context, currency, tableCheckId)
+  const receipt = (await query(`SELECT source.currency, ${TABLE_CHECK_REFUNDABLE_MINOR} AS refundable_minor
+    FROM public.pos_cash_entries original
+    JOIN public.pos_cash_drawers source ON source.id=original.drawer_id AND source.tenant_id=original.tenant_id AND source.location_id=original.location_id
+    WHERE original.tenant_id=$1 AND original.location_id=$2 AND original.table_check_id=$3 AND original.id=$4 AND original.kind='check_collect'`,
+  [context.tenantId, context.locationId, tableCheckId, receiptId])).rows[0]
+  if (!receipt) throw new OrderDataError(404, 'Table payment receipt not found for this check')
+  if (receipt.currency !== currency) throw new OrderDataError(409, 'Original cash collection currency does not match the cash drawer')
+  const refundableMinor = Number(receipt.refundable_minor)
+  if (!Number.isSafeInteger(refundableMinor)) throw new OrderDataError(503, 'Table payment receipt balance is unavailable')
+  if (operation.amountMinor > refundableMinor) {
+    throw new OrderDataError(409, 'Refund amount exceeds the remaining cash collected')
+  }
+  return { tableCheckId, reversesEntryId: receiptId, amountMinor: operation.amountMinor,
+    reason: reasonText(operation.reason, true), remainingMinor: check.dueMinor + operation.amountMinor }
 }
 
 async function orderRefund(query: OrderQuery, scope: string[], currency: string, operation: Extract<CashRegisterOperation, { type: 'refund' }>) {
@@ -168,7 +228,7 @@ async function orderRefund(query: OrderQuery, scope: string[], currency: string,
 /** Run every mutation through one read-write READ COMMITTED transaction. */
 export async function mutateCashRegister(query: OrderQuery, context: CashRegisterContext, operation: CashRegisterOperation): Promise<CashRegisterResult> {
   validateContext(context)
-  if (context.role === 'store-staff' && (operation.type === 'cash_out' || operation.type === 'close' || operation.type === 'refund')) {
+  if (context.role === 'store-staff' && (operation.type === 'cash_out' || operation.type === 'close' || operation.type === 'refund' || operation.type === 'check_refund')) {
     throw new OrderDataError(403, 'A manager must approve this cash register operation')
   }
   const requestFingerprint = fingerprint(operation, context.actorId)
@@ -210,13 +270,17 @@ export async function mutateCashRegister(query: OrderQuery, context: CashRegiste
     } else {
       if (operation.type === 'collect') {
         Object.assign(entry, await orderCollection(query, scope, operation.orderId.toLowerCase(), current.currency, operation.receivedMinor))
+      } else if (operation.type === 'check_collect') {
+        Object.assign(entry, await checkCollection(query, context, current.currency, operation))
       } else if (operation.type === 'refund') {
         Object.assign(entry, await orderRefund(query, scope, current.currency, operation))
+      } else if (operation.type === 'check_refund') {
+        Object.assign(entry, await checkRefund(query, context, current.currency, operation))
       } else {
         entry.amountMinor = operation.amountMinor
         entry.reason = reasonText(operation.reason, true)
       }
-      const outgoing = operation.type === 'cash_out' || operation.type === 'refund'
+      const outgoing = operation.type === 'cash_out' || operation.type === 'refund' || operation.type === 'check_refund'
       const expected = current.expectedMinor + entry.amountMinor * (outgoing ? -1 : 1)
       if (expected < 0 || expected > CASH_MAX_MINOR) throw new OrderDataError(409, 'Cash movement would exceed the drawer balance limits')
       saved = (await query(`UPDATE public.pos_cash_drawers SET expected_minor=$4
@@ -229,13 +293,22 @@ export async function mutateCashRegister(query: OrderQuery, context: CashRegiste
   const stamp = (await query("SELECT to_jsonb(statement_timestamp()) AS created_at")).rows[0]?.created_at
   if (typeof stamp !== 'string') throw new OrderDataError(503, 'Cash register timestamp is unavailable')
   const response = { drawer, entry: { ...entry, createdAt: stamp } }
-  const reversing = operation.type === 'refund'
+  const referenceColumns: string[] = []
+  const referenceIds: string[] = []
+  if (entry.reversesEntryId) {
+    referenceColumns.push('reverses_entry_id')
+    referenceIds.push(entry.reversesEntryId)
+  }
+  if (entry.tableCheckId) {
+    referenceColumns.push('table_check_id')
+    referenceIds.push(entry.tableCheckId)
+  }
   await query(`INSERT INTO public.pos_cash_entries (tenant_id,location_id,drawer_id,id,kind,actor_id,reason,order_id,
-      amount_minor,received_minor,change_minor,created_at,idempotency_key,request_fingerprint,response${reversing ? ',reverses_entry_id' : ''})
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb${reversing ? ',$16' : ''})`,
+      amount_minor,received_minor,change_minor,created_at,idempotency_key,request_fingerprint,response${referenceColumns.map(name => `,${name}`).join('')})
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb${referenceIds.map((_, index) => `,$${index + 16}`).join('')})`,
   [...scope, drawer.id, entry.id, entry.type, entry.actorId, entry.reason, entry.orderId,
     entry.amountMinor, entry.receivedMinor, entry.changeMinor, stamp, operation.key, requestFingerprint, JSON.stringify(response),
-    ...(reversing ? [entry.reversesEntryId] : [])])
+    ...referenceIds])
   if (operation.type === 'collect') {
     const linked = await query(`UPDATE public.orders SET cash_collection_id=$4
       WHERE tenant_id=$1 AND location_id=$2 AND id=$3 AND cash_collection_id IS NULL AND payment_intent_id IS NULL RETURNING id`,

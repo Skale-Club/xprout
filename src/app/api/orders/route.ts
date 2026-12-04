@@ -28,6 +28,7 @@ import { withApi } from '@/lib/observability/with-api'
 import { log } from '@/lib/observability/log'
 import { ordersDataOwned, OrderDataError, assertUnambiguousOrderOptionPricing, type OrderPriceGroup, type OwnedOrderRepository } from '@/lib/data/orders'
 import { readLegacyKdsOrders, withOwnedOrders } from '@/lib/data/orders-runtime'
+import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
 import { paymentsDataOwned } from '@/lib/data/payments'
 import { ownedAuthSelected, OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
@@ -145,6 +146,7 @@ async function handlePOST(request: Request) {
     const checkout = async (owned?: OwnedOrderRepository) => {
       const { tenant_id, customer_name, customer_phone, items, order_type: rawOrderType, delivery_address: rawDeliveryAddress, delivery_street: rawDeliveryStreet, delivery_complement: rawDeliveryComplement, delivery_zipcode: rawDeliveryZipcode, delivery_city: rawDeliveryCity, delivery_notes: rawDeliveryNotes, location_id: rawLocationId, tip_cents: rawTipCents, menu_id: rawMenuId, promo_code: rawPromoCode, use_loyalty_reward: rawUseLoyaltyReward, scheduled_for: rawScheduledFor, customer_email: rawCustomerEmail, customer_language: rawCustomerLanguage, marketing_sms_opt_in: rawSmsOptIn, marketing_email_opt_in: rawEmailOptIn, table_name: rawTableName, table_id: rawTableId, analytics_session_id: rawAnalyticsSessionId } = parsed.data
 
+      const { table_check_id: sharedCheckId, table_check_token: sharedCheckToken } = parsed.data
       const service = owned ? undefined : await createServiceClient()
 
       const { data: tenantSettings, error: tenantError } = owned ? await owned.tenantSettings() : await service!
@@ -314,7 +316,34 @@ async function handlePOST(request: Request) {
       }
       if (orderType !== 'dine_in') tableName = null
 
-      const requiresPayment = !isStaffOrder && (owned ? await owned.stripeEnabled() : await isStripeEnabled(tenant_id, service))
+      let sharedCheck: { id: string; currency: string; locationId: string; closedAt: string | null } | null = null
+      const eligibleLocations = sharedCheckLocationIds(tenant_id)
+      const checkUnavailable = () => NextResponse.json({
+        code: 'table_check_unavailable', error: 'This table invitation is unavailable. Ask your server for the current invitation.',
+      }, { status: 409 })
+      if (sharedCheckId || sharedCheckToken) {
+        if (!owned || !ownedAuthSelected() || !idempotencyKey || !tableId || orderType !== 'dine_in'
+          || !capabilities.waiterOrdering || isPlayReviewTenantId(tenant_id)
+          || Boolean(sharedCheckId) === Boolean(sharedCheckToken) || (sharedCheckId && !isStaffOrder)
+          || !eligibleLocations.length || (locationId && !eligibleLocations.includes(locationId))) return checkUnavailable()
+        if (rawScheduledFor) {
+          return NextResponse.json({ error: 'Scheduled orders use a separate checkout', code: 'schedule_invalid' }, { status: 400 })
+        }
+        try {
+          sharedCheck = await owned.lockSharedCheck({ tableId, locationId, checkId: sharedCheckId ?? undefined,
+            token: sharedCheckToken ?? undefined, replayKey: idempotencyKey })
+        } catch (error) {
+          if (error instanceof OrderDataError && [400, 404, 409].includes(error.status)) return checkUnavailable()
+          throw error
+        }
+        if (!eligibleLocations.includes(sharedCheck.locationId) || settings?.currency?.toUpperCase() !== sharedCheck.currency) return checkUnavailable()
+        locationId = sharedCheck.locationId
+      } else if (owned && isStaffOrder && tableId && locationId && eligibleLocations.includes(locationId)
+        && await owned.staffNeedsSharedCheck(tableId, locationId, idempotencyKey)) {
+        return checkUnavailable()
+      }
+
+      const requiresPayment = !sharedCheck && !isStaffOrder && (owned ? await owned.stripeEnabled() : await isStripeEnabled(tenant_id, service))
       if(owned&&requiresPayment&&!paymentsDataOwned())throw new OrderDataError(503,'Independent payments must be enabled before accepting online-payment orders')
       const initialStatus = requiresPayment ? 'awaiting_payment' : 'pending'
 
@@ -579,7 +608,7 @@ async function handlePOST(request: Request) {
       const trustedOrder = {
         ...orderRow,
         idempotency_key: idempotencyKey,
-        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
+        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(sharedCheck ? { table_check_id: sharedCheck.id } : {}), ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
       }
       const { data: created, error: createError } = owned ? await owned.create(trustedOrder, itemRows, sessionCustomer?.id ?? null) : await service!.rpc('create_order_with_items', {
         p_order: trustedOrder,
@@ -594,6 +623,7 @@ async function handlePOST(request: Request) {
         return NextResponse.json({ error: 'Failed to create order' }, { status: 500 })
       }
       const order = created as { id: string; status: string; total: number | string; order_type: string; replayed: boolean }
+      if (sharedCheck && owned) await owned.attachSharedCheck(order.id, sharedCheck.id, order.replayed)
 
       // The order function predates the breakdown columns: write them right after,
       // inside the owned transaction (a failure rolls the order back).
@@ -634,7 +664,10 @@ async function handlePOST(request: Request) {
         else await recordTrustedOrderAnalyticsEvent(order.id, 'order_created')
       }
 
-      return NextResponse.json({ id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type, requires_payment: requiresPayment })
+      return NextResponse.json({
+        id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type,
+        requires_payment: requiresPayment, ...(sharedCheck ? { on_table_check: true } : {}),
+      })
     }
     const response = ordersDataOwned() ? await withOwnedOrders(parsed.data.tenant_id, true, checkout) : await checkout()
     // "Order received" now only when nothing is left to pay; card orders send it when the payment is confirmed.

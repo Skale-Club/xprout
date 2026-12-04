@@ -3,12 +3,14 @@ import { ownedAuthSelected } from '@/lib/auth/owned-principal'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { restaurantPosLocale } from '@/lib/orders/pos-locale'
+import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
 import { registerCloseCsv } from '@/lib/orders/register-csv'
 import { readNativeTenantCapabilities } from './tenant-plan'
 import { orderTransaction } from './orders-runtime'
 import { OrderDataError, orderPaymentEvidenceColumns, ordersDataOwned, type OrderQuery } from './orders'
 import { sharedRuntimePool } from './shared-pool'
-import { CASH_COLLECTIBLE_STATUSES, cashOrderTotalMinor, mutateCashRegister, readCashRegister, type CashRegisterContext, type CashRegisterOperation } from './pos-cash-register'
+import { CASH_COLLECTIBLE_STATUSES, TABLE_CHECK_REFUNDABLE_MINOR, cashOrderTotalMinor, mutateCashRegister, readCashRegister, type CashRegisterContext, type CashRegisterOperation } from './pos-cash-register'
+import { listOpenTableChecks, tableCheckRefundSchemaReady, tableCheckSchemaReady } from './pos-table-checks'
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const pilotLocations = (tenantId: string) => (process.env.POS_CASH_PILOTS ?? '').split(',')
@@ -60,19 +62,23 @@ export function registerSetup(actor: RegisterActor) {
   })
 }
 
-async function registerSnapshot(query: OrderQuery, context: CashRegisterContext, focusOrderId?: string) {
+async function registerSnapshot(query: OrderQuery, context: CashRegisterContext, sharedChecksEnabled: boolean, focusOrderId?: string, focusCheckId?: string) {
   const drawer = await readCashRegister(query, context)
-  if (!drawer) return { shift: null, lastClose: null, eligible: [], refundable: [], recent: [], currency: null }
-  const recent = (await query(`SELECT id,kind,amount_minor,reason,created_at FROM public.pos_cash_entries
+  if (!drawer) return { shift: null, lastClose: null, eligible: [], tableChecks: [], refundable: [], recent: [], currency: null }
+  const evidence = drawer.state === 'open' ? await orderPaymentEvidenceColumns(query) : []
+  const excludeTableRounds = evidence.includes('pos_table_check_id') ? 'AND pos_table_check_id IS NULL' : ''
+  const checksReady = await tableCheckSchemaReady(query)
+  const recent = (await query(`SELECT id,kind,amount_minor,reason,created_at${checksReady ? ',table_check_id' : ''} FROM public.pos_cash_entries
     WHERE tenant_id=$1 AND location_id=$2 AND drawer_id=$3 ORDER BY created_at DESC,id DESC LIMIT 25`,
     [context.tenantId, context.locationId, drawer.id])).rows.map(row => ({
     id: String(row.id), type: String(row.kind), amountMinor: Number(row.amount_minor),
     reason: typeof row.reason === 'string' ? row.reason : null, createdAt: row.created_at,
+    tableCheckId: typeof row.table_check_id === 'string' ? row.table_check_id : undefined,
   }))
   const eligible = drawer.state === 'open' ? (await query(`SELECT id,total::text FROM public.orders
     WHERE tenant_id=$1 AND location_id=$2 AND lower(currency)=lower($3)
       AND status=ANY($4::text[])
-      AND payment_intent_id IS NULL AND payment_confirmed_at IS NULL AND cash_collection_id IS NULL AND total > 0
+      AND payment_intent_id IS NULL AND payment_confirmed_at IS NULL AND cash_collection_id IS NULL AND total > 0 ${excludeTableRounds}
     ORDER BY (id=$5::uuid) DESC NULLS LAST,created_at DESC,id DESC LIMIT 100`,
     [context.tenantId, context.locationId, drawer.currency, CASH_COLLECTIBLE_STATUSES, focusOrderId ?? null])).rows.flatMap(row => {
     const id = String(row.id)
@@ -83,8 +89,12 @@ async function registerSnapshot(query: OrderQuery, context: CashRegisterContext,
       throw error
     }
   }) : []
-  const refundsReady = drawer.state === 'open' && context.role !== 'store-staff'
-    && (await orderPaymentEvidenceColumns(query)).includes('cash_refunded_minor')
+  const tableChecks = drawer.state === 'open' && sharedChecksEnabled && checksReady
+    ? (await listOpenTableChecks(query, context)).filter(check => check.currency === drawer.currency && check.dueMinor > 0)
+      .sort((first, second) => Number(second.id === focusCheckId) - Number(first.id === focusCheckId))
+      .map(({ id, tableName, dueMinor }) => ({ id, tableName, dueMinor }))
+    : []
+  const refundsReady = drawer.state === 'open' && context.role !== 'store-staff' && evidence.includes('cash_refunded_minor')
   const refundable = refundsReady ? (await query(`SELECT o.id,
       original.amount_minor - o.cash_refunded_minor AS remaining_minor FROM public.orders o
     JOIN public.pos_cash_entries original ON original.id=o.cash_collection_id AND original.tenant_id=o.tenant_id
@@ -96,16 +106,37 @@ async function registerSnapshot(query: OrderQuery, context: CashRegisterContext,
     [context.tenantId, context.locationId, drawer.currency, focusOrderId ?? null])).rows.map(row => ({
     id: String(row.id), remainingMinor: Number(row.remaining_minor), label: `#${String(row.id).slice(0, 8).toUpperCase()}`,
   })) : []
+  const checkRefundsReady = drawer.state === 'open' && sharedChecksEnabled && checksReady && context.role !== 'store-staff'
+    && await tableCheckRefundSchemaReady(query)
+  const refundableCheckReceipts = checkRefundsReady ? (await query(`SELECT receipts.* FROM (
+    SELECT original.id, checks.id AS check_id, checks.table_name, original.created_at,
+      ${TABLE_CHECK_REFUNDABLE_MINOR} AS remaining_minor
+    FROM public.pos_cash_entries original
+    JOIN public.pos_table_checks checks ON checks.id=original.table_check_id AND checks.tenant_id=original.tenant_id
+      AND checks.location_id=original.location_id AND checks.closed_at IS NULL AND checks.currency=$3
+    JOIN public.pos_cash_drawers source ON source.id=original.drawer_id AND source.tenant_id=original.tenant_id
+      AND source.location_id=original.location_id AND source.currency=$3
+    WHERE original.tenant_id=$1 AND original.location_id=$2 AND original.kind='check_collect'
+  ) receipts WHERE receipts.remaining_minor > 0
+  ORDER BY (receipts.check_id=$4::uuid) DESC NULLS LAST,receipts.created_at DESC,receipts.id DESC LIMIT 100`,
+  [context.tenantId, context.locationId, drawer.currency, focusCheckId ?? null])).rows.map(row => ({
+    id: String(row.id), checkId: String(row.check_id), tableName: String(row.table_name), remainingMinor: Number(row.remaining_minor),
+  })) : undefined
   return {
     shift: drawer.state === 'open' ? { id: drawer.id, openingMinor: drawer.openingMinor, expectedMinor: drawer.expectedMinor, currency: drawer.currency } : null,
     lastClose: drawer.state === 'closed' ? { varianceMinor: drawer.differenceMinor, countedMinor: drawer.countedMinor, closedAt: drawer.closedAt, currency: drawer.currency } : null,
-    eligible, refundable, recent, currency: drawer.currency,
+    eligible, tableChecks, refundable, refundableCheckReceipts, recent, currency: drawer.currency,
   }
 }
 
-export async function registerRequest(locationId: string, operation?: CashRegisterOperation, focusOrderId?: string) {
+export async function registerRequest(locationId: string, operation?: CashRegisterOperation, focusOrderId?: string, focusCheckId?: string) {
   const actor = await getRegisterActor()
   if (!pilotLocations(actor.tenantId).includes(locationId)) throw new OrderDataError(404, 'Register location is unavailable')
+  const sharedChecksEnabled = sharedCheckLocationIds(actor.tenantId).includes(locationId)
+  if (!sharedChecksEnabled) {
+    if (operation?.type === 'check_collect') throw new OrderDataError(404, 'Table check payments are unavailable')
+    if (operation?.type === 'check_refund') throw new OrderDataError(404, 'Table check refunds are unavailable')
+  }
   const context = { ...actor, locationId }
   return registerTransaction(Boolean(operation), async query => {
     await ensureRegisterAccess(query, actor)
@@ -116,10 +147,13 @@ export async function registerRequest(locationId: string, operation?: CashRegist
       appliedMinor: updated.entry.amountMinor,
       receivedMinor: updated.entry.receivedMinor ?? undefined,
       changeMinor: updated.entry.changeMinor ?? undefined,
+      tableCheckId: updated.entry.tableCheckId,
+      reversesEntryId: updated.entry.reversesEntryId,
+      remainingMinor: updated.entry.remainingMinor,
       varianceMinor: updated.drawer.differenceMinor ?? undefined,
       currency: updated.drawer.currency,
     } : undefined
-    return { register: await registerSnapshot(query, context, focusOrderId), result }
+    return { register: await registerSnapshot(query, context, sharedChecksEnabled, focusOrderId, focusCheckId), result }
   })
 }
 
@@ -134,10 +168,11 @@ export async function exportRegisterClose(locationId: string) {
       WHERE tenant_id=$1 AND location_id=$2 AND closed_at IS NOT NULL ORDER BY closed_at DESC,id DESC LIMIT 1`,
     [actor.tenantId, locationId])).rows[0]
     if (!drawer) throw new OrderDataError(404, 'There are no closed shifts at this location')
+    const checksReady = await tableCheckSchemaReady(query)
     const entries = (await query(`SELECT id AS entry_id, kind, actor_id, created_at, order_id, amount_minor, received_minor,
-      change_minor, reason FROM public.pos_cash_entries WHERE tenant_id=$1 AND location_id=$2 AND drawer_id=$3
+      change_minor, reason${checksReady ? ', table_check_id, reverses_entry_id' : ''} FROM public.pos_cash_entries WHERE tenant_id=$1 AND location_id=$2 AND drawer_id=$3
       ORDER BY created_at,id LIMIT 10001`, [actor.tenantId, locationId, drawer.drawer_id])).rows
     if (entries.length > 10000) throw new OrderDataError(503, 'This close exceeds the export capacity')
-    return { drawerId: String(drawer.drawer_id), csv: registerCloseCsv(drawer, entries) }
+    return { drawerId: String(drawer.drawer_id), csv: registerCloseCsv(drawer, entries, checksReady) }
   })
 }

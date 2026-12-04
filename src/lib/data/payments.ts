@@ -12,12 +12,12 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 const payable=new Set(['awaiting_payment','pending','payment_failed'])
 const paidLike=new Set(['paid','preparing','ready','out_for_delivery','done'])
 export type PaymentOrder={id:string;tenant_id:string;customer_id:string|null;status:string;total:string|number;
-  tip_cents:number;currency:string|null;payment_intent_id:string|null;cash_collection_id?:string|null}
+  tip_cents:number;currency:string|null;payment_intent_id:string|null;cash_collection_id?:string|null;pos_table_check_id?:string|null}
 export type PaymentConfiguration={currency:string|null;stripe_account_id:string|null;payments:boolean;stripe:boolean;fee:number}
 export type PaymentSnapshot={order:PaymentOrder;config:PaymentConfiguration}
 export type PaymentFacts={id:string;amount:number;currency:string;metadata?:{order_id?:string;tenant_id?:string}|null}
 export type CheckoutOrder=PaymentOrder&{scheduled_for?:string|null;schedule_zone?:string|null;discount_cents?:number;tax_cents?:number;promo_code?:string|null;order_items:Array<Record<string,unknown>>;tenants:{slug:string;name:string;tenant_settings:{currency:string|null;primary_color:string|null;accent_color:string|null}}}
-export function assertPayable(order:PaymentOrder){if(order.cash_collection_id||!payable.has(order.status))throw new PaymentDataError(409,'Order is not awaiting payment')}
+export function assertPayable(order:PaymentOrder){if(order.cash_collection_id||order.pos_table_check_id||!payable.has(order.status))throw new PaymentDataError(409,'Order is not awaiting payment')}
 export function paymentMoney(snapshot:PaymentSnapshot){
   const {order,config}=snapshot,currency=(order.currency??config.currency??'usd').toLowerCase()||'usd'
   const total=Number(order.total),tip=Number(order.tip_cents??0),amount=toStripeAmount(total,currency)
@@ -31,8 +31,9 @@ export class OwnedPaymentRepository {
   constructor(private query:PaymentQuery){}
   async order(id:string,tenantId?:string,lock=false):Promise<PaymentOrder|null>{
     if(!UUID.test(id)||(tenantId!==undefined&&!UUID.test(tenantId)))throw new PaymentDataError(400,'Invalid order')
-    const cash = (await orderPaymentEvidenceColumns(this.query)).includes('cash_collection_id') ? ',cash_collection_id' : ''
-    const result=await this.query(`SELECT id,tenant_id,customer_id,status,total,tip_cents,currency,payment_intent_id${cash} FROM public.orders
+    const evidence = (await orderPaymentEvidenceColumns(this.query)).filter(column => column === 'cash_collection_id' || column === 'pos_table_check_id')
+    const optional = evidence.length ? `,${evidence.join(',')}` : ''
+    const result=await this.query(`SELECT id,tenant_id,customer_id,status,total,tip_cents,currency,payment_intent_id${optional} FROM public.orders
       WHERE id=$1${tenantId?' AND tenant_id=$2':''}${lock?' FOR UPDATE':''}`,[id,...(tenantId?[tenantId]:[])])
     const order=result.rows[0] as PaymentOrder|undefined
     if(result.rows.length>1||order&&(!UUID.test(order.tenant_id)||!isOrderStatus(order.status)))throw new PaymentDataError(503,'Order data is unavailable')
@@ -97,7 +98,7 @@ export class OwnedPaymentRepository {
     if(!/^pi_[A-Za-z0-9]+$/.test(intentId))throw new PaymentDataError(503,'Payment provider response is unavailable')
     // Re-read configuration before a CAS; network calls never hold a SQL lease.
     const current=await this.snapshot(snapshot.order.id,snapshot.order.tenant_id,true)
-    if(current.order.cash_collection_id||JSON.stringify(current.config)!==JSON.stringify(snapshot.config)||current.order.total!==snapshot.order.total
+    if(current.order.cash_collection_id||current.order.pos_table_check_id||JSON.stringify(current.config)!==JSON.stringify(snapshot.config)||current.order.total!==snapshot.order.total
       ||current.order.currency!==snapshot.order.currency||current.order.tip_cents!==snapshot.order.tip_cents)return false
     const result=await this.query(`UPDATE public.orders SET payment_intent_id=$3,updated_at=now()
       WHERE tenant_id=$1 AND id=$2 AND payment_intent_id IS NOT DISTINCT FROM $4 AND status IN ('awaiting_payment','pending','payment_failed')
@@ -118,6 +119,10 @@ export class OwnedPaymentRepository {
     if(intent.metadata.tenant_id&&intent.metadata.tenant_id!==order.tenant_id){await this.divergence(order,intent,'tenant_mismatch',{metadata_tenant:intent.metadata.tenant_id});return{ok:true,changed:false,status:order.status}}
     if (order.cash_collection_id) {
       if (signal === 'succeeded') await this.divergence(order, intent, 'online_charge_after_cash')
+      return { ok: true, changed: false, status: order.status }
+    }
+    if (order.pos_table_check_id) {
+      if (signal === 'succeeded') await this.divergence(order, intent, 'online_charge_on_table_check')
       return { ok: true, changed: false, status: order.status }
     }
     const current=!order.payment_intent_id||order.payment_intent_id===intent.id

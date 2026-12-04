@@ -192,10 +192,10 @@ function OrderCard({
               const display = [street, zip, city].filter(Boolean).join(', ') || (order as any).delivery_address
               return display ? <span className="text-[10px] text-zinc-400 font-medium truncate max-w-[150px]">{display}</span> : null
             })()}
-            {order.table_name && (
+            {(order.check_table_name ?? order.table_name) && (
               // The table is where the food goes: make it the loudest thing on the ticket.
               <span className="text-xs font-black text-white bg-zinc-900 px-2.5 py-0.5 rounded-full tracking-wide">
-                {order.table_name}
+                {order.check_table_name ?? order.table_name}
               </span>
             )}
           </div>
@@ -727,10 +727,10 @@ export default function OrdersClient({ initialOrders, initialLoadError = null, t
                       <p className="text-sm font-black text-amber-900">{scheduledBadge(selectedOrder, timeZone)}</p>
                     </div>
                   )}
-                  {(selectedOrder as any).table_name && (
+                  {(selectedOrder.check_table_name ?? selectedOrder.table_name) && (
                     <div>
                       <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest mb-1.5 block">Table</label>
-                      <p className="text-sm font-bold text-zinc-900">{(selectedOrder as any).table_name}</p>
+                      <p className="text-sm font-bold text-zinc-900">{selectedOrder.check_table_name ?? selectedOrder.table_name}</p>
                     </div>
                   )}
                   {(selectedOrder as any).order_type === 'delivery' && (() => {

@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises'
 import pg from 'pg'
 import { mutateCashRegister, readCashRegister, type CashRegisterContext, type CashRegisterOperation } from '../../src/lib/data/pos-cash-register'
 import { orderTransaction } from '../../src/lib/data/orders-runtime'
+import { closeTableCheck, openTableCheck, readTableCheckBalance } from '../../src/lib/data/pos-table-checks'
 import { CASH_MAX_MINOR } from '../../src/lib/orders/cash-money'
 
 const value = process.env.POS_CASH_DISPOSABLE_DATABASE_URL
@@ -23,12 +24,15 @@ before(async () => {
   await database.query(`CREATE ROLE xmartmenu_runtime BYPASSRLS NOLOGIN;
     CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;
     CREATE TABLE public.tenants(id uuid PRIMARY KEY,is_active boolean NOT NULL DEFAULT true);
-    CREATE TABLE public.locations(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenants(id),is_active boolean NOT NULL DEFAULT true);
+    CREATE TABLE public.locations(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenants(id),is_active boolean NOT NULL DEFAULT true,UNIQUE(id,tenant_id));
     CREATE TABLE public.tenant_settings(tenant_id uuid PRIMARY KEY REFERENCES public.tenants(id),currency text);
+    CREATE TABLE public.restaurant_tables(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenants(id),
+      location_id uuid NOT NULL REFERENCES public.locations(id),name text NOT NULL,is_active boolean NOT NULL DEFAULT true);
     CREATE TABLE public.orders(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenants(id),
-      location_id uuid REFERENCES public.locations(id),currency text,status text,total numeric(12,2),payment_intent_id text,payment_confirmed_at timestamptz);
-    GRANT SELECT ON public.tenants,public.locations,public.tenant_settings,public.orders TO xmartmenu_runtime;
+      location_id uuid REFERENCES public.locations(id),currency text,status text,total numeric(12,2),payment_intent_id text,payment_confirmed_at timestamptz,table_id uuid);
+    GRANT SELECT ON public.tenants,public.locations,public.tenant_settings,public.restaurant_tables,public.orders TO xmartmenu_runtime;
     GRANT UPDATE (is_active) ON public.locations TO xmartmenu_runtime;
+    GRANT UPDATE (is_active) ON public.restaurant_tables TO xmartmenu_runtime;
     GRANT UPDATE (payment_intent_id) ON public.orders TO xmartmenu_runtime`)
   const migration = await readFile(new URL('../../docs/owned-schema/20261204173000_pos_cash_register.sql', import.meta.url), 'utf8')
   await database.query(migration)
@@ -36,6 +40,12 @@ before(async () => {
   const refunds = await readFile(new URL('../../docs/owned-schema/20261204173100_pos_cash_refunds.sql', import.meta.url), 'utf8')
   await database.query(refunds)
   await database.query(refunds)
+  const checks = await readFile(new URL('../../docs/owned-schema/20261204175000_pos_table_checks.sql', import.meta.url), 'utf8')
+  await database.query(checks)
+  await database.query(checks)
+  const checkRefunds = await readFile(new URL('../../docs/owned-schema/20261204175200_pos_table_check_cash_refunds.sql', import.meta.url), 'utf8')
+  await database.query(checkRefunds)
+  await database.query(checkRefunds)
 })
 after(() => database.end())
 
@@ -53,7 +63,8 @@ const order = async (scope: CashRegisterContext, {
   currency = 'USD' as string | null, status = 'pending', total = '12.35', intent = null as string | null, stamp = null as Date | null,
 } = {}) => {
   const id = randomUUID()
-  await database.query('INSERT INTO public.orders VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [id,scope.tenantId,scope.locationId,currency,status,total,intent,stamp])
+  await database.query(`INSERT INTO public.orders (id,tenant_id,location_id,currency,status,total,payment_intent_id,payment_confirmed_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [id,scope.tenantId,scope.locationId,currency,status,total,intent,stamp])
   return id
 }
 
@@ -227,4 +238,118 @@ test('refunds enforce the original collection, location, and currency and serial
   const wrongCurrency = (await apply(manager, { type: 'open', key: 'refund-other-currency', openingMinor: 1000 })).drawer
   await assert.rejects(apply(manager, { ...payment, key: 'refund-currency-conflict', drawerId: wrongCurrency.id, amountMinor: 435 }), { status: 409 })
   assert.equal((await database.query('SELECT cash_refunded_minor FROM public.orders WHERE id=$1', [orderId])).rows[0].cash_refunded_minor, 800)
+})
+
+test('table check cash collections leave rounds untouched and preserve partial balances and receipts across shifts', async () => {
+  const manager = await register('BRL')
+  const staff = { ...manager, role: 'store-staff' as const, actorId: randomUUID() }
+  const { drawer } = await apply(manager, { type: 'open', key: 'table-shift-open', openingMinor: 100 })
+  const tableId = randomUUID()
+  await database.query('INSERT INTO public.restaurant_tables (id, tenant_id, location_id, name) VALUES ($1,$2,$3,$4)',
+    [tableId, manager.tenantId, manager.locationId, 'Mesa 7'])
+  const check = await openTableCheck(database.query.bind(database), manager, tableId, 'table-check-open')
+  const checkScope = { ...manager, checkId: check.id }
+  const rounds = [randomUUID(), randomUUID()]
+  await database.query(`INSERT INTO public.orders (id,tenant_id,location_id,currency,status,total,table_id,pos_table_check_id)
+    VALUES ($1,$3,$4,'BRL','ready',12.35,$5,$6), ($2,$3,$4,'BRL','done',4,$5,$6)`,
+  [...rounds, manager.tenantId, manager.locationId, tableId, check.id])
+  const payment = { type: 'check_collect', key: 'table-cash-first', drawerId: drawer.id, checkId: check.id, amountMinor: 500, receivedMinor: 700 } as const
+  const readCheck = () => readTableCheckBalance(database.query.bind(database), checkScope)
+
+  await assert.rejects(apply(staff, { type: 'collect', key: 'round-cash-first', drawerId: drawer.id, orderId: rounds[0], receivedMinor: 1500 }), { status: 409 })
+  await assert.rejects(apply(staff, { ...payment, receivedMinor: 450 }), { status: 409 })
+  await assert.rejects(apply(staff, { ...payment, amountMinor: 2000, receivedMinor: 2000 }), { status: 409 })
+  await assert.rejects(apply(staff, { ...payment, checkId: randomUUID() }), { status: 404 })
+
+  const first = await apply(staff, payment)
+  assert.equal(first.drawer.expectedMinor, 600)
+  assert.equal(first.entry.tableCheckId, check.id)
+  assert.equal(first.entry.orderId, null)
+  assert.equal(first.entry.amountMinor, 500)
+  assert.equal(first.entry.changeMinor, 200)
+  assert.equal(first.entry.remainingMinor, 1135)
+  assert.equal((await readCheck())?.dueMinor, 1135)
+  await assert.rejects(apply(staff, { ...payment, amountMinor: 501 }), { status: 409 })
+
+  await apply(manager, { type: 'close', key: 'table-shift-close', drawerId: drawer.id, countedMinor: 600 })
+  await database.query("UPDATE public.tenant_settings SET currency='USD' WHERE tenant_id=$1", [manager.tenantId])
+  const usd = (await apply(manager, { type: 'open', key: 'table-shift-usd-open', openingMinor: 0 })).drawer
+  await assert.rejects(apply(staff, { ...payment, key: 'table-mismatched-currency', drawerId: usd.id }), { status: 409 })
+  await apply(manager, { type: 'close', key: 'table-shift-usd-close', drawerId: usd.id, countedMinor: 0 })
+  await database.query("UPDATE public.tenant_settings SET currency='BRL' WHERE tenant_id=$1", [manager.tenantId])
+  const next = (await apply(manager, { type: 'open', key: 'table-next-shift-open', openingMinor: 0 })).drawer
+  await assert.rejects(apply(staff, { ...payment, key: 'table-stale-shift' }), { status: 409 })
+  await assert.rejects(apply(staff, { ...payment, drawerId: next.id }), { status: 409 })
+  const last = { ...payment, drawerId: next.id, amountMinor: 1135, receivedMinor: 1500 }
+  const attempts = await Promise.allSettled(['table-final-attempt-a', 'table-final-attempt-b'].map(key => apply(staff, { ...last, key })))
+  assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1)
+  assert.equal(attempts.find(result => result.status === 'rejected')?.reason.status, 409)
+  assert.equal((await read(manager))?.expectedMinor, 1135)
+  assert.equal((await readCheck())?.dueMinor, 0)
+  assert.equal((await readCheck())?.closedAt, null)
+  assert.deepEqual((await database.query(`SELECT status,cash_collection_id,payment_intent_id FROM public.orders
+    WHERE pos_table_check_id=$1 ORDER BY status`, [check.id])).rows,
+  [{ status: 'done', cash_collection_id: null, payment_intent_id: null }, { status: 'ready', cash_collection_id: null, payment_intent_id: null }])
+
+  await orderTransaction(database, true, query => closeTableCheck(query, manager, check.id))
+  await assert.rejects(apply(staff, { ...last, key: 'table-closed-attempt' }), { status: 409 })
+  assert.deepEqual(await apply(staff, payment), first)
+})
+
+test('table cash refunds reopen the amount due on the same open check and retain the original receipt and drawer', async () => {
+  const manager = await register('BRL')
+  const staff = { ...manager, role: 'store-staff' as const, actorId: randomUUID() }
+  const drawer = (await apply(manager, { type: 'open', key: 'table-refund-open-drawer', openingMinor: 0 })).drawer
+  const open = async (name: string, key: string) => {
+    const tableId = randomUUID()
+    await database.query('INSERT INTO public.restaurant_tables (id,tenant_id,location_id,name) VALUES ($1,$2,$3,$4)',
+      [tableId, manager.tenantId, manager.locationId, name])
+    return openTableCheck(database.query.bind(database), manager, tableId, key)
+  }
+  const check = await open('Mesa 17', 'table-refund-open-check')
+  const another = await open('Mesa 18', 'table-refund-other-check')
+  await database.query(`INSERT INTO public.orders (id,tenant_id,location_id,currency,status,total,table_id,pos_table_check_id)
+    VALUES ($1,$2,$3,'BRL','ready',12,$4,$5)`, [randomUUID(), manager.tenantId, manager.locationId, check.tableId, check.id])
+  const scope = { ...manager, checkId: check.id }
+  const readCheck = () => readTableCheckBalance(database.query.bind(database), scope)
+  const collect = { type: 'check_collect', drawerId: drawer.id, checkId: check.id, amountMinor: 500, receivedMinor: 600, key: 'table-refund-collection' } as const
+  const original = await apply(staff, collect)
+  const refund = { type: 'check_refund', drawerId: drawer.id, checkId: check.id, receiptId: original.entry.id,
+    amountMinor: 200, reason: 'Incorrect tender', key: 'table-partial-refund' } as const
+  await assert.rejects(apply(staff, refund), { status: 403 })
+  await assert.rejects(apply(manager, { ...refund, checkId: another.id }), { status: 404 })
+  await assert.rejects(apply(manager, { ...refund, amountMinor: 501 }), { status: 409 })
+
+  const partial = await apply(manager, refund)
+  assert.equal(partial.entry.reversesEntryId, original.entry.id)
+  assert.equal(partial.entry.tableCheckId, check.id)
+  assert.equal(partial.entry.orderId, null)
+  assert.equal(partial.entry.receivedMinor, null)
+  assert.equal(partial.entry.changeMinor, null)
+  assert.equal(partial.entry.amountMinor, 200)
+  assert.equal(partial.entry.remainingMinor, 900)
+  assert.equal(partial.drawer.expectedMinor, 300)
+  assert.equal((await readCheck())?.paidMinor, 300)
+  assert.equal((await readCheck())?.dueMinor, 900)
+  assert.deepEqual(await apply(manager, refund), partial)
+  await assert.rejects(apply(manager, { ...refund, reason: 'Different tender' }), { status: 409 })
+  await assert.rejects(apply(manager, { ...refund, receiptId: partial.entry.id, key: 'refund-of-table-refund' }), { status: 404 })
+
+  await apply(manager, { type: 'close', drawerId: drawer.id, countedMinor: 300, key: 'table-refund-close-drawer' })
+  const next = (await apply(manager, { type: 'open', key: 'table-refund-next-drawer', openingMinor: 0 })).drawer
+  const rest = { ...refund, drawerId: next.id, amountMinor: 300, key: 'table-refund-remaining' }
+  await assert.rejects(apply(manager, { ...refund, drawerId: next.id }), { status: 409 })
+  await assert.rejects(apply(manager, rest), { status: 409 })
+  await apply(manager, { type: 'cash_in', drawerId: next.id, amountMinor: 500, reason: 'Change', key: 'table-refund-add-float' })
+  const attempts = await Promise.allSettled([apply(manager, rest), apply(manager, { ...rest, key: 'table-refund-concurrent' })])
+  assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1)
+  assert.equal(attempts.find(result => result.status === 'rejected')?.reason.status, 409)
+  assert.equal((await readCheck())?.paidMinor, 0)
+  assert.equal((await readCheck())?.dueMinor, 1200)
+  assert.equal((await read(manager))?.expectedMinor, 200)
+
+  const final = await apply(staff, { ...collect, drawerId: next.id, amountMinor: 1200, receivedMinor: 1250, key: 'table-refund-recollect' })
+  await orderTransaction(database, true, query => closeTableCheck(query, manager, check.id))
+  await assert.rejects(apply(manager, { ...rest, key: 'table-refund-closed-check', receiptId: final.entry.id }), { status: 409 })
+  assert.deepEqual(await apply(manager, refund), partial)
 })

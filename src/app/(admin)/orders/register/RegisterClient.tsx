@@ -2,20 +2,24 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { cashCurrencyDigits } from '@/lib/orders/cash-money'
-import { cashReceiptAmounts, PrintCashReceipt, type Receipt } from './CashReceipt'
+import { cashReceiptAmounts, cashReceiptReference, PrintCashReceipt, type Receipt } from './CashReceipt'
 import { formatRegisterAmount, REGISTER_COPY, registerErrorMessage, selectRegisterLocale, type RegisterLocale } from './register-copy'
 
 type Location = { id: string; name: string }
 type OrderOption = { id: string; totalMinor: number; label: string }
+type TableCheckOption = { id: string; tableName: string; dueMinor: number }
 type RefundOption = { id: string; label: string; remainingMinor: number }
-type EntryType = 'open' | 'cash_in' | 'cash_out' | 'collect' | 'refund' | 'close'
-type Entry = { id: string; type: EntryType; amountMinor: number; reason?: string | null; createdAt: string }
+type CheckRefundOption = { id: string; checkId: string; tableName: string; remainingMinor: number }
+type EntryType = 'open' | 'cash_in' | 'cash_out' | 'collect' | 'check_collect' | 'refund' | 'check_refund' | 'close'
+type Entry = { id: string; type: EntryType; amountMinor: number; reason?: string | null; tableCheckId?: string; createdAt: string }
 
 type Register = {
   shift: { id: string; openingMinor: number; expectedMinor: number; currency: string } | null
   recent: Entry[]
   eligible: OrderOption[]
+  tableChecks?: TableCheckOption[]
   refundable?: RefundOption[]
+  refundableCheckReceipts?: CheckRefundOption[]
   lastClose?: { countedMinor: number; varianceMinor: number; closedAt: string; currency: string } | null
 }
 
@@ -23,7 +27,9 @@ type Command =
   | { type: 'open'; openingMinor: number }
   | { type: 'cash_in' | 'cash_out'; drawerId: string; amountMinor: number; reason: string }
   | { type: 'collect'; drawerId: string; orderId: string; receivedMinor: number }
+  | { type: 'check_collect'; drawerId: string; checkId: string; amountMinor: number; receivedMinor: number }
   | { type: 'refund'; drawerId: string; orderId: string; amountMinor: number; reason: string }
+  | { type: 'check_refund'; drawerId: string; checkId: string; receiptId: string; amountMinor: number; reason: string }
   | { type: 'close'; drawerId: string; countedMinor: number; reason?: string }
 type PendingCommand = Command & { key: string }
 
@@ -36,13 +42,15 @@ type RegisterClientProps = {
   restaurantName?: string | null
   initialLocationId?: string
   initialOrderId?: string
+  initialCheckId?: string
 }
 
 const FIELD = 'min-h-12 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-base text-zinc-950 outline-offset-2 focus-visible:outline-2 focus-visible:outline-primary'
 const PRIMARY = 'min-h-12 rounded-xl bg-zinc-950 px-4 py-2 text-sm font-bold text-white hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50'
 const SECONDARY = 'min-h-12 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-sm font-bold text-zinc-900 hover:border-zinc-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50'
 const PANEL = 'space-y-4 rounded-2xl border border-zinc-200 bg-white p-4 sm:p-6'
-const MANAGER_ACTIONS = new Set<EntryType>(['cash_out', 'close', 'refund'])
+const MANAGER_ACTIONS = new Set<EntryType>(['cash_out', 'close', 'refund', 'check_refund'])
+const MAX_SPLIT_PEOPLE = 20
 
 export function parseRegisterAmount(input: string, factor: number): number | null {
   const value = input.trim().replace(',', '.')
@@ -54,7 +62,7 @@ export function parseRegisterAmount(input: string, factor: number): number | nul
   return Number.isSafeInteger(minor) ? minor : null
 }
 
-export function validateCashRefund(amountMinor: number, reason: string, order?: RefundOption, locale: RegisterLocale = 'en-US'): string | null {
+export function validateCashRefund(amountMinor: number, reason: string, order?: Pick<RefundOption, 'remainingMinor'>, locale: RegisterLocale = 'en-US'): string | null {
   const { error } = REGISTER_COPY[locale]
   if (!order) return error.refundOrder
   if (amountMinor <= 0) return error.refundZero
@@ -63,11 +71,17 @@ export function validateCashRefund(amountMinor: number, reason: string, order?: 
   return null
 }
 
+export function splitTableCheck(dueMinor: number, people: number) {
+  if (!Number.isSafeInteger(dueMinor) || !Number.isInteger(people) || people < 2 || people > MAX_SPLIT_PEOPLE || people > dueMinor) return null
+  const firstMinor = Math.floor(dueMinor / people)
+  return { firstMinor, lastMinor: dueMinor - firstMinor * (people - 1) }
+}
+
 function amountInput(minor: number, digits: number, locale: RegisterLocale) {
   return new Intl.NumberFormat(locale, { useGrouping: false, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(minor / 10 ** digits)
 }
 
-export default function RegisterClient({ locations, currency, canManage, recoveryScope, initialLocationId, initialOrderId, locale: requestedLocale, restaurantName }: RegisterClientProps) {
+export default function RegisterClient({ locations, currency, canManage, recoveryScope, initialLocationId, initialOrderId, initialCheckId, locale: requestedLocale, restaurantName }: RegisterClientProps) {
   const [locationId, setLocationId] = useState(() => locations.find(item => item.id === initialLocationId)?.id ?? locations[0]?.id ?? '')
   const location = locations.find(item => item.id === locationId) ?? locations[0]
   const locale = selectRegisterLocale(currency, requestedLocale)
@@ -88,16 +102,18 @@ export default function RegisterClient({ locations, currency, canManage, recover
       </header>
       {location
         ? <RegisterPanel key={`${recoveryScope}:${location.id}`} location={location} initialOrderId={location.id === initialLocationId ? initialOrderId : undefined}
+          initialCheckId={location.id === initialLocationId ? initialCheckId : undefined}
           {...{ currency, canManage, recoveryScope, locale, restaurantName }} />
         : <p className={PANEL}>{copy.noLocation}</p>}
     </main>
   )
 }
 
-function RegisterPanel({ location, currency: configuredCurrency, canManage, recoveryScope, initialOrderId, locale, restaurantName }: Omit<RegisterClientProps, 'locations' | 'initialLocationId' | 'locale'> & { location: Location; locale: RegisterLocale }) {
+function RegisterPanel({ location, currency: configuredCurrency, canManage, recoveryScope, initialOrderId, initialCheckId, locale, restaurantName }: Omit<RegisterClientProps, 'locations' | 'initialLocationId' | 'locale'> & { location: Location; locale: RegisterLocale }) {
   const copy = REGISTER_COPY[locale]
   const params = new URLSearchParams({ location: location.id })
   if (initialOrderId) params.set('order', initialOrderId)
+  if (initialCheckId) params.set('check', initialCheckId)
   const endpoint = `/api/admin/pos-register?${params}`
   const storageKey = `xprout-register:${recoveryScope}:${location.id}`
   const [register, setRegister] = useState<Register | null>(null)
@@ -125,20 +141,31 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
   }, [copy])
   const [movementVersion, setMovementVersion] = useState(0)
   const [refundVersion, setRefundVersion] = useState(0)
+  const [checkRefundVersion, setCheckRefundVersion] = useState(0)
   const [selectedOrderId, setSelectedOrderId] = useState('')
+  const [selectedCheckId, setSelectedCheckId] = useState('')
+  const [partialPayment, setPartialPayment] = useState(false)
+  const [paymentAmount, setPaymentAmount] = useState('')
+  const [splitPeopleInput, setSplitPeopleInput] = useState('')
   const [received, setReceived] = useState('')
   const prefilledRef = useRef(false)
 
   const applySnapshot = useCallback((snapshot: Register) => {
     setRegister(snapshot)
-    if (!initialOrderId || prefilledRef.current) return
+    if (prefilledRef.current) return
+    const check = snapshot.tableChecks?.find(item => item.id === initialCheckId?.toLowerCase())
     const order = snapshot.eligible.find(item => item.id === initialOrderId)
-    if (!order) return
+    if (!check && !order) return
     prefilledRef.current = true
     const digits = cashCurrencyDigits(snapshot.shift?.currency ?? configuredCurrency)
-    setSelectedOrderId(order.id)
-    setReceived(amountInput(order.totalMinor, digits, locale))
-  }, [configuredCurrency, initialOrderId, locale])
+    if (check) {
+      setSelectedCheckId(check.id)
+      setReceived(amountInput(check.dueMinor, digits, locale))
+    } else if (order) {
+      setSelectedOrderId(order.id)
+      setReceived(amountInput(order.totalMinor, digits, locale))
+    }
+  }, [configuredCurrency, initialCheckId, initialOrderId, locale])
 
   useEffect(() => {
     if (actionError) alertRef.current?.focus()
@@ -228,14 +255,25 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
       acknowledge()
       applySnapshot(body.register)
       setLoadError('')
-      if (command.type === 'collect') {
-        setReceived('')
-        setSelectedOrderId('')
-        setNotice(copy.paymentRecorded)
+      if (command.type === 'collect' || command.type === 'check_collect') {
         const result = body.result
+        const check = command.type === 'check_collect'
+          ? (body.register as Register).tableChecks?.find(item => item.id === command.checkId) : undefined
+        const continuePartial = Boolean(check && partialPayment)
+        const resultCurrency: string = result?.currency ?? body.register.shift?.currency ?? currency
+        setSelectedOrderId('')
+        setSelectedCheckId(check?.id ?? '')
+        setPartialPayment(continuePartial)
+        setPaymentAmount('')
+        setSplitPeopleInput('')
+        setReceived(check && !continuePartial ? amountInput(check.dueMinor, cashCurrencyDigits(resultCurrency), locale) : '')
+        setNotice(command.type === 'check_collect' && typeof result?.remainingMinor === 'number'
+          ? copy.checkPaymentRecorded(formatRegisterAmount(result.remainingMinor, resultCurrency, locale))
+          : copy.paymentRecorded)
         if (typeof result?.entryId === 'string' && typeof result.appliedMinor === 'number' && typeof result.receivedMinor === 'number' && typeof result.changeMinor === 'number') {
-          setReceipt({ entryId: result.entryId, orderId: command.orderId, appliedMinor: result.appliedMinor, receivedMinor: result.receivedMinor,
-            changeMinor: result.changeMinor, currency: result.currency ?? body.register.shift?.currency ?? currency, createdAt: result.createdAt })
+          setReceipt({ entryId: result.entryId, appliedMinor: result.appliedMinor, receivedMinor: result.receivedMinor,
+            changeMinor: result.changeMinor, currency: resultCurrency, createdAt: result.createdAt,
+            ...(command.type === 'collect' ? { orderId: command.orderId } : { tableCheckId: command.checkId }) })
         }
       } else if (command.type === 'close' && typeof body.result?.varianceMinor === 'number') {
         const variance = body.result.varianceMinor
@@ -245,6 +283,14 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
         const refunded = formatRegisterAmount(command.amountMinor, body.result?.currency ?? currency, locale)
         setNotice(copy.refundRecorded(refunded, command.orderId.slice(0, 8).toUpperCase()))
         setRefundVersion(version => version + 1)
+      } else if (command.type === 'check_refund') {
+        const resultCurrency = body.result?.currency ?? currency
+        const refunded = formatRegisterAmount(command.amountMinor, resultCurrency, locale)
+        const remainingMinor = body.result?.remainingMinor
+        setNotice(typeof remainingMinor === 'number'
+          ? copy.checkRefundRecorded(refunded, formatRegisterAmount(remainingMinor, resultCurrency, locale))
+          : `${copy.entry.check_refund}.`)
+        setCheckRefundVersion(version => version + 1)
       } else {
         setNotice(`${copy.entry[command.type]}.`)
         if (command.type === 'cash_in' || command.type === 'cash_out') setMovementVersion(version => version + 1)
@@ -285,8 +331,16 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
 
   const shift = register?.shift
   const selected = register?.eligible.find(order => order.id === selectedOrderId)
+  const tableChecks = register?.tableChecks ?? []
+  const selectedCheck = tableChecks.find(check => check.id === selectedCheckId)
+  const checkAmountMinor = partialPayment ? parseRegisterAmount(paymentAmount, factor) : selectedCheck?.dueMinor ?? null
+  const validCheckAmount = selectedCheck !== undefined && checkAmountMinor !== null && checkAmountMinor > 0 && checkAmountMinor <= selectedCheck.dueMinor
+  const amountDue = selectedCheck ? (validCheckAmount ? checkAmountMinor : null) : selected?.totalMinor ?? null
+  const splitPeople = /^\d{1,2}$/.test(splitPeopleInput) ? Number(splitPeopleInput) : 0
+  const split = selectedCheck && splitTableCheck(selectedCheck.dueMinor, splitPeople)
   const receivedMinor = parseRegisterAmount(received, factor)
   const refundable = register?.refundable ?? []
+  const refundableCheckReceipts = register?.refundableCheckReceipts
 
   return (
     <>
@@ -310,7 +364,7 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
       {receipt && (
         <section aria-label={copy.receipt} className={PANEL}>
           <h2 className="text-lg font-bold text-zinc-950">{copy.receipt}</h2>
-          <p className="text-sm text-zinc-700">{copy.order} #{receipt.orderId.slice(0, 8).toUpperCase()} · {copy.receiptNumber} #{receipt.entryId}</p>
+          <p className="text-sm text-zinc-700">{cashReceiptReference(receipt, locale)} · {copy.receiptNumber} #{receipt.entryId}</p>
           <dl className="grid gap-3 text-sm sm:grid-cols-3">
             {cashReceiptAmounts(receipt, locale).map(({ label, amount }) => (
               <div key={label}><dt className="text-zinc-600">{label}</dt><dd className="font-bold tabular-nums text-zinc-950">{amount}</dd></div>
@@ -340,19 +394,41 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
 
       {shift && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <form className={PANEL} onSubmit={event => submitAmount(event, receivedMinor => {
-            if (!selected || receivedMinor < selected.totalMinor) return
-            submit({ type: 'collect', drawerId: shift.id, orderId: selected.id, receivedMinor })
-          })}>
+          <form className={PANEL} onSubmit={event => {
+            event.preventDefault()
+            if (amountDue === null || receivedMinor === null || receivedMinor < amountDue) return
+            if (selectedCheck) submit({ type: 'check_collect', drawerId: shift.id, checkId: selectedCheck.id, amountMinor: amountDue, receivedMinor })
+            else if (selected) submit({ type: 'collect', drawerId: shift.id, orderId: selected.id, receivedMinor })
+          }}>
             <h2 className="text-lg font-bold text-zinc-950">{copy.collect}</h2>
             <fieldset disabled={!canWrite} className="space-y-4 disabled:opacity-60">
-              <legend className="mb-2 text-sm font-medium text-zinc-600">{copy.chooseOrder}</legend>
-              {register.eligible.length === 0 && <p className="text-sm text-zinc-600">{copy.noUnpaid}</p>}
-              <div className="flex max-h-64 flex-wrap gap-2 overflow-y-auto p-1">
+              {tableChecks.length > 0 && (
+                <label className="block space-y-1 text-sm font-semibold text-zinc-700">
+                  {copy.tableCheck}
+                  <select className={FIELD} value={selectedCheck?.id ?? ''} onChange={event => {
+                    const check = tableChecks.find(item => item.id === event.target.value)
+                    prefilledRef.current = true
+                    setSelectedOrderId('')
+                    setSelectedCheckId(check?.id ?? '')
+                    setPartialPayment(false)
+                    setPaymentAmount('')
+                    setSplitPeopleInput('')
+                    setReceived(check ? amountInput(check.dueMinor, digits, locale) : '')
+                    setActionError('')
+                  }}>
+                    <option value="">{copy.chooseCheck}</option>
+                    {tableChecks.map(check => <option key={check.id} value={check.id}>{check.tableName} · {format(check.dueMinor)}</option>)}
+                  </select>
+                </label>
+              )}
+              {register.eligible.length === 0 && tableChecks.length === 0 && <p className="text-sm text-zinc-600">{copy.noUnpaid}</p>}
+              {register.eligible.length > 0 && <p className="text-sm font-medium text-zinc-600">{copy.chooseOrder}</p>}
+              {register.eligible.length > 0 && <div className="flex max-h-64 flex-wrap gap-2 overflow-y-auto p-1">
                 {register.eligible.map(order => (
                   <button type="button" key={order.id} aria-pressed={order.id === selectedOrderId}
                     className={`${SECONDARY} aria-pressed:border-zinc-950 aria-pressed:bg-zinc-100`} onClick={() => {
                       prefilledRef.current = true
+                      setSelectedCheckId('')
                       setSelectedOrderId(order.id)
                       setReceived(amountInput(order.totalMinor, digits, locale))
                       setActionError('')
@@ -360,13 +436,56 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
                     {order.label} · {format(order.totalMinor)}
                   </button>
                 ))}
-              </div>
-              {selected && (
+              </div>}
+              {selectedCheck && (
+                <>
+                  <p className="text-sm text-zinc-700">{copy.checkBalance} <strong>{format(selectedCheck.dueMinor)}</strong></p>
+                  <label className="block space-y-1 text-sm font-semibold text-zinc-700">
+                    {copy.paymentAmount}
+                    <select className={FIELD} value={partialPayment ? 'partial' : 'full'} onChange={event => {
+                      const partial = event.target.value === 'partial'
+                      setPartialPayment(partial)
+                      setPaymentAmount('')
+                      setSplitPeopleInput('')
+                      setReceived(partial ? '' : amountInput(selectedCheck.dueMinor, digits, locale))
+                    }}>
+                      <option value="full">{copy.payBalance}</option>
+                      <option value="partial">{copy.payPartial}</option>
+                    </select>
+                  </label>
+                  {partialPayment && selectedCheck.dueMinor >= 2 && (
+                    <div className="space-y-2 rounded-xl border border-zinc-200 p-3">
+                      <label className="block space-y-1 text-sm font-semibold text-zinc-700">
+                        {copy.splitPeople}
+                        <input className={`${FIELD} tabular-nums`} inputMode="numeric" autoComplete="off" value={splitPeopleInput}
+                          onChange={event => setSplitPeopleInput(event.target.value)}
+                          onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }}
+                          aria-describedby="register-split-details" aria-invalid={Boolean(splitPeopleInput && !split)} />
+                      </label>
+                      {split ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <output id="register-split-details" className="text-sm font-medium text-zinc-700">
+                            {copy.splitShares(splitPeople, format(split.firstMinor), format(split.lastMinor))}
+                          </output>
+                          <button type="button" className={SECONDARY} onClick={() => setPaymentAmount(amountInput(split.firstMinor, digits, locale))}>
+                            {copy.useFirstShare}
+                          </button>
+                        </div>
+                      ) : <p id="register-split-details" className={`text-sm ${splitPeopleInput ? 'text-red-800' : 'text-zinc-600'}`}>
+                        {copy.splitRange(Math.min(MAX_SPLIT_PEOPLE, selectedCheck.dueMinor))}
+                      </p>}
+                    </div>
+                  )}
+                  {partialPayment && <AmountField label={copy.payPartial} currency={currency} name="paymentAmount" value={paymentAmount} onChange={setPaymentAmount} />}
+                  {partialPayment && paymentAmount.trim() && !validCheckAmount && <p className="text-sm font-medium text-red-800">{copy.checkAmountOutOfRange}</p>}
+                </>
+              )}
+              {(selected || selectedCheck) && (
                 <>
                   <AmountField label={copy.received} currency={currency} value={received} onChange={setReceived} />
-                  {receivedMinor !== null && receivedMinor < selected.totalMinor && <p className="text-sm font-medium text-red-800">{copy.receivedTooLow}</p>}
-                  {receivedMinor !== null && receivedMinor >= selected.totalMinor && <p className="text-sm text-zinc-700">{copy.change} <strong>{format(receivedMinor - selected.totalMinor)}</strong></p>}
-                  <button type="submit" className={PRIMARY} disabled={receivedMinor === null || receivedMinor < selected.totalMinor}>{copy.recordPayment}</button>
+                  {amountDue !== null && receivedMinor !== null && receivedMinor < amountDue && <p className="text-sm font-medium text-red-800">{selectedCheck ? copy.checkReceivedTooLow : copy.receivedTooLow}</p>}
+                  {amountDue !== null && receivedMinor !== null && receivedMinor >= amountDue && <p className="text-sm text-zinc-700">{copy.change} <strong>{format(receivedMinor - amountDue)}</strong></p>}
+                  <button type="submit" className={PRIMARY} disabled={amountDue === null || receivedMinor === null || receivedMinor < amountDue}>{copy.recordPayment}</button>
                 </>
               )}
             </fieldset>
@@ -415,6 +534,35 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
                 )}
               </form>}
 
+              {canManage && refundableCheckReceipts && <form key={`check-refund:${shift.id}:${checkRefundVersion}`} className={PANEL}
+                onSubmit={event => submitAmount(event, (amountMinor, data) => {
+                  const receipt = refundableCheckReceipts.find(item => item.id === data.get('receiptId'))
+                  if (!receipt) { setActionError(copy.error.refundReceipt); return }
+                  const reason = String(data.get('reason') ?? '').trim()
+                  const error = validateCashRefund(amountMinor, reason, receipt, locale)
+                  if (error) { setActionError(error); return }
+                  submit({ type: 'check_refund', drawerId: shift.id, checkId: receipt.checkId, receiptId: receipt.id, amountMinor, reason })
+                })}>
+                <h2 className="text-lg font-bold text-zinc-950">{copy.checkRefund}</h2>
+                {refundableCheckReceipts.length === 0 ? (
+                  <p className="text-sm text-zinc-600">{copy.noRefundableCheckReceipts}</p>
+                ) : (
+                  <fieldset disabled={!canWrite} className="space-y-3 disabled:opacity-60">
+                    <label className="block space-y-1 text-sm font-semibold text-zinc-700">{copy.checkReceiptToRefund}
+                      <select className={FIELD} name="receiptId" defaultValue="" required>
+                        <option value="" disabled>{copy.selectCheckReceipt}</option>
+                        {refundableCheckReceipts.map(receipt => <option key={receipt.id} value={receipt.id}>
+                          {receipt.tableName} · #{receipt.id.slice(0, 8).toUpperCase()} · {format(receipt.remainingMinor)} {copy.refundable}
+                        </option>)}
+                      </select>
+                    </label>
+                    <AmountField label={copy.refundAmount} currency={currency} />
+                    <label className="block space-y-1 text-sm font-semibold text-zinc-700">{copy.refundReason}<input className={FIELD} name="reason" required maxLength={200} /></label>
+                    <button type="submit" className={PRIMARY}>{copy.recordRefund}</button>
+                  </fieldset>
+                )}
+              </form>}
+
               {canManage && <form key={`close:${shift.id}`} className={PANEL} onSubmit={event => submitAmount(event, (countedMinor, data) => {
                 const reason = String(data.get('reason') ?? '').trim()
                 if (countedMinor !== shift.expectedMinor && !reason) { setActionError(copy.error.closeReason); return }
@@ -446,6 +594,7 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
               <li key={entry.id} className="flex flex-wrap items-start justify-between gap-2 py-3 text-sm">
                 <div>
                   <p className="font-semibold text-zinc-950">{copy.entry[entry.type]}</p>
+                  {entry.tableCheckId && <p className="text-zinc-600">{copy.tableCheck} #{entry.tableCheckId.slice(0, 8).toUpperCase()}</p>}
                   {entry.reason && <p className="text-zinc-600">{entry.reason}</p>}
                   <time dateTime={entry.createdAt} className="text-zinc-500">{new Date(entry.createdAt).toLocaleString(locale)}</time>
                 </div>
@@ -459,11 +608,11 @@ function RegisterPanel({ location, currency: configuredCurrency, canManage, reco
   )
 }
 
-function AmountField({ label, currency, value, onChange }: { label: string; currency: string; value?: string; onChange?: (value: string) => void }) {
+function AmountField({ label, currency, name = 'amount', value, onChange }: { label: string; currency: string; name?: string; value?: string; onChange?: (value: string) => void }) {
   return (
     <label className="block space-y-1 text-sm font-semibold text-zinc-700">
       {label} ({currency})
-      <input className={`${FIELD} tabular-nums`} name="amount" inputMode="decimal" autoComplete="off" maxLength={18} required value={value} onChange={onChange ? event => onChange(event.target.value) : undefined} />
+      <input className={`${FIELD} tabular-nums`} name={name} inputMode="decimal" autoComplete="off" maxLength={18} required value={value} onChange={onChange ? event => onChange(event.target.value) : undefined} />
     </label>
   )
 }

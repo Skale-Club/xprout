@@ -3,7 +3,7 @@ import { getRegisterActor, registerSetup } from '@/lib/data/pos-cash-runtime'
 import { OrderDataError } from '@/lib/data/orders'
 import RegisterClient from './RegisterClient'
 
-export default async function RegisterPage({ searchParams }: { searchParams: Promise<{ location?: string; order?: string }> }) {
+export default async function RegisterPage({ searchParams }: { searchParams: Promise<{ location?: string; order?: string; check?: string }> }) {
   const { actor, locations, currency, locale } = await getRegisterActor().then(async actor => ({
     actor,
     ...await registerSetup(actor),
@@ -12,10 +12,11 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
     throw error
   })
   if (!locations.length) notFound()
-  const { location, order } = await searchParams
+  const { location, order, check } = await searchParams
   const initialLocationId = locations.find(item => item.id === location)?.id
   const initialOrderId = initialLocationId && typeof order === 'string' && /^[0-9a-f-]{36}$/i.test(order) ? order : undefined
+  const initialCheckId = initialLocationId && typeof check === 'string' && /^[0-9a-f-]{36}$/i.test(check) ? check : undefined
   return <RegisterClient locations={locations} currency={currency} canManage={actor.role !== 'store-staff'}
-    recoveryScope={`${actor.tenantId}:${actor.actorId}`} initialLocationId={initialLocationId} initialOrderId={initialOrderId}
+    recoveryScope={`${actor.tenantId}:${actor.actorId}`} initialLocationId={initialLocationId} initialOrderId={initialOrderId} initialCheckId={initialCheckId}
     locale={locale} restaurantName={actor.restaurantName} />
 }

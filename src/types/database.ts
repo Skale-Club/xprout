@@ -393,6 +393,9 @@ export interface Order {
   payment_confirmed_at?: string | null
   cash_collection_id?: string | null
   cash_refunded_minor?: number
+  pos_table_check_id?: string | null
+  /** Current table for kitchen delivery after a check transfers. */
+  check_table_name?: string | null
   order_type: 'dine_in' | 'pickup' | 'delivery'   // ORD-06 (migration 035, default 'dine_in')
   delivery_address: string | null                   // ORD-05 (migration 035, null for non-delivery)
   location_id: string | null                        // LOC-06 (migration 037, null = no branch)

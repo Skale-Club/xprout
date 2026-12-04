@@ -43,6 +43,34 @@ describe('cash register route', () => {
     expect(registerRequest).not.toHaveBeenCalled()
   })
 
+  it('accepts scoped table check collections with explicit positive amounts and a selection hint', async () => {
+    const checkId = '44d99a48-cffc-4cea-95e4-fd884a350269'
+    const target = `${url}&check=${checkId}`
+    const payment = { type: 'check_collect', key: 'split-cash-1', drawerId: drawer, checkId, amountMinor: 400, receivedMinor: 1000 }
+    const post = (body: object) => POST(new Request(target, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }), undefined)
+    expect((await GET(new Request(target), undefined)).status).toBe(200)
+    expect(registerRequest).toHaveBeenLastCalledWith(location, undefined, order, checkId)
+    expect((await post(payment)).status).toBe(200)
+    expect(registerRequest).toHaveBeenLastCalledWith(location, payment, order, checkId)
+
+    expect((await post({ ...payment, amountMinor: 0 })).status).toBe(400)
+    expect((await post({ ...payment, orderId: order })).status).toBe(400)
+    expect(registerRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires an original payment receipt, table check, amount and reason for table refunds', async () => {
+    const checkId = '44d99a48-cffc-4cea-95e4-fd884a350269'
+    const receiptId = 'e114331a-00d6-48f7-8edb-aead59e267d3'
+    const refund = { type: 'check_refund', key: 'table-refund-1', drawerId: drawer, checkId, receiptId, amountMinor: 200, reason: 'Mistaken tender' }
+    const post = (body: object) => POST(new Request(url, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }), undefined)
+    expect((await post(refund)).status).toBe(200)
+    expect(registerRequest).toHaveBeenLastCalledWith(location, refund, order)
+    expect((await post({ ...refund, receiptId: undefined })).status).toBe(400)
+    expect((await post({ ...refund, reason: ' ' })).status).toBe(400)
+    expect((await post({ ...refund, amountMinor: 0 })).status).toBe(400)
+    expect(registerRequest).toHaveBeenCalledTimes(1)
+  })
+
   it('downloads the latest close through the manager-only runtime', async () => {
     exportRegisterClose.mockResolvedValueOnce({ drawerId: drawer, csv: 'currency,expected_minor\r\nBRL,1850' })
     const response = await GET(new Request(`${url}&export=close`), undefined)

@@ -14,6 +14,7 @@ import { startVisiblePolling } from '@/lib/visible-polling'
 import { summarizeIngredientMods, summarizeOptions } from '@/components/menu/menu-utils'
 import { getMenuCopy } from '@/components/menu/menu-i18n'
 import { waiterPresentation, type WaiterLocale } from './waiter-copy'
+import { WaiterTableCheck, useWaiterTableCheck } from './WaiterTableCheck'
 import {
   addWaiterLine,
   changeWaiterLine,
@@ -33,6 +34,7 @@ interface Table {
   name: string
   position: number
   location_id?: string | null
+  is_active?: boolean
 }
 
 interface Category {
@@ -63,6 +65,7 @@ interface Props {
   activeOrders: ActiveOrder[] | null
   locations: { id: string; name: string }[] | null
   counterLocationIds?: string[]
+  sharedCheckLocationIds?: string[]
   currency: string
   locale?: WaiterLocale
   primaryColor: string
@@ -86,10 +89,11 @@ interface PendingRound {
   body: string
 }
 
-export default function WaiterPage({ actorId, tenantId, tenantName, tables, categories, products, optionGroupsByProductId, productIngredientsByProductId = {}, capabilities, activeOrders, locations, counterLocationIds = [], currency, locale = 'en-US', primaryColor }: Props) {
+export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables, categories, products, optionGroupsByProductId, productIngredientsByProductId = {}, capabilities, activeOrders, locations, counterLocationIds = [], sharedCheckLocationIds = [], currency, locale = 'en-US', primaryColor }: Props) {
   const { copy, lang, price } = waiterPresentation(locale, currency)
   const ingredientCopy = getMenuCopy(lang)
   const [selectedTable, setSelectedTable] = useState<Table | null>(null)
+  const [tableSelection, setTableSelection] = useState(0)
   const [counterSale, setCounterSale] = useState(false)
   const [confirmedCounterOrder, setConfirmedCounterOrder] = useState<string | null>(null)
   const [cart, setCart] = useState<WaiterLine[]>([])
@@ -106,12 +110,20 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
 
   const [liveOrders, setLiveOrders] = useState(activeOrders ?? [])
   const [statusStale, setStatusStale] = useState(activeOrders === null)
+  const [statusRefresh, setStatusRefresh] = useState(0)
   const [locationId, setLocationId] = useState(locations?.length === 1 ? locations[0].id : '')
   const submissionVersion = useRef(0)
   const canSelectTable = locations !== null && (locations.length === 0 || Boolean(locationId))
   const visibleTables = tables.filter(table => !table.location_id || table.location_id === locationId)
   const attemptStorageKey = `xm:waiter:round:${tenantId}:${actorId}`
   const statusUrl = `/api/admin/waiter-table-status?tenant=${encodeURIComponent(tenantId)}`
+  const sharedCheckEnabled = Boolean(selectedTable?.location_id === locationId && sharedCheckLocationIds.includes(locationId))
+  const tableCheck = useWaiterTableCheck(locationId, sharedCheckEnabled ? selectedTable?.id : undefined, tableSelection, () => {
+    submissionVersion.current++
+    setStatusRefresh(previous => previous + 1)
+  })
+  const canSendToCheck = !sharedCheckEnabled || tableCheck.ready
+  const movingCheck = tableCheck.operation === 'transfer'
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -142,16 +154,17 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
       setStatusStale(false)
       return true
     } catch {
-      if (!document.hidden) setStatusStale(true)
+      if (!document.hidden && version === submissionVersion.current) setStatusStale(true)
       return false
     }
-  }), [statusUrl])
+  }), [statusUrl, statusRefresh])
 
   const groupsOf = (productId: string) => optionGroupsByProductId[productId] ?? []
   const ingredientsOf = (productId: string) => (capabilities.ingredientCustomization ? productIngredientsByProductId[productId] ?? [] : [])
   const hasChoices = (product: Product) => needsDishSheet(groupsOf(product.id).length, ingredientsOf(product.id).length, capabilities)
 
   function addProduct(product: Product) {
+    if (tableCheck.changing.current) return
     setSubmitError(null)
     if (hasChoices(product)) {
       setSheetProduct(product)
@@ -224,6 +237,12 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
         signal: AbortSignal.timeout(20_000),
       })
       const data = await res.json().catch(() => ({}))
+      if (res.status === 409 && data.code === 'table_check_unavailable') {
+        rememberRound(null)
+        tableCheck.refresh()
+        setSubmitError(copy.checkChanged)
+        return
+      }
       if (!res.ok && !recovering && [400, 401, 403, 422, 429].includes(res.status) && typeof data.error === 'string') {
         rememberRound(null)
         setSubmitError(copy.orderNotSent(data.error, res.status))
@@ -241,6 +260,8 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
 
   function handleSubmitOrder() {
     if (!storageReady || (!selectedTable && !counterSale) || !canSelectTable || cart.length === 0 || pendingRound || submitted) return
+    if (!canSendToCheck || tableCheck.changing.current) return
+    const checkId = sharedCheckEnabled ? tableCheck.check?.id : undefined
     const body = {
       tenant_id: tenantId,
       customer_name: selectedTable ? `${customerName} (${selectedTable.name})` : 'Counter sale',
@@ -249,6 +270,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
       table_name: selectedTable?.name,
       table_id: selectedTable?.id,
       location_id: locationId || undefined,
+      ...(checkId ? { table_check_id: checkId } : {}),
       items: waiterOrderItems(cart),
     }
     const attempt = idempotencyKeyFor(null, body)
@@ -301,6 +323,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
           {locations === null && <p role="alert" className="mb-4 text-sm text-red-700">{copy.locationsUnavailable}</p>}
           {statusStale && <p role="status" className="mb-4 text-sm text-amber-800">{copy.tableUpdatesUnavailable}</p>}
           {recoverRound}
+          {submitError && !pendingRound && <p role="alert" className="mb-4 text-sm text-red-700">{submitError}</p>}
           {submitted && <p role="status" className="mb-4 text-sm text-green-800">{copy.orderConfirmed}</p>}
           {counterLocationIds.includes(locationId) && (
             <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -330,7 +353,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
                     key={table.id}
                     aria-description={copy[status]}
                     disabled={!canSelectTable || !storageReady || Boolean(pendingRound) || submitted}
-                    onClick={() => { setSelectedTable(table); setCart([]); setSubmitted(false); setSubmitError(null) }}
+                    onClick={() => { setTableSelection(value => value + 1); setSelectedTable(table); setCart([]); setSubmitted(false); setSubmitError(null) }}
                     className={`relative aspect-square rounded-2xl border-2 flex flex-col items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 ${styles.bg}`}
                   >
                     <span className={`absolute top-2.5 right-2.5 w-2.5 h-2.5 rounded-full ${styles.dot}`} />
@@ -350,7 +373,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
     <div lang={locale} className="min-h-screen bg-zinc-50">
       {/* Header */}
       <div className="sticky top-0 z-30 bg-white border-b border-zinc-200 px-4 py-3 flex items-center gap-3">
-        <button onClick={() => { setSelectedTable(null); setCounterSale(false) }} disabled={submitting} aria-label={copy.backToTables} className="p-2 rounded-lg hover:bg-zinc-100 transition-colors">
+        <button onClick={() => { setSelectedTable(null); setCounterSale(false) }} disabled={submitting || tableCheck.busy} aria-label={copy.backToTables} className="p-2 rounded-lg hover:bg-zinc-100 transition-colors">
           <ChevronLeft className="w-5 h-5 text-zinc-600" />
         </button>
         <div className="flex-1">
@@ -360,7 +383,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
         {cartCount > 0 && (
           <button
             onClick={handleSubmitOrder}
-            disabled={submitting || submitted || Boolean(pendingRound)}
+            disabled={submitting || submitted || Boolean(pendingRound) || !canSendToCheck}
             className="flex items-center gap-2 px-4 py-2 bg-zinc-900 text-white text-sm font-semibold rounded-xl hover:bg-zinc-800 disabled:opacity-60 transition-colors"
           >
             {submitted ? (
@@ -375,6 +398,9 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
       <div className="px-4 pt-3">
         <WaiterCallsPanel tenantId={tenantId} locale={locale} compact />
         {recoverRound}
+        {sharedCheckEnabled && <WaiterTableCheck slug={slug} lang={lang} copy={copy} state={tableCheck}
+          orderBusy={submitting || submitted || Boolean(pendingRound)} hasDraft={cartCount > 0}
+          registerEnabled={counterLocationIds.includes(locationId)} tables={tables} />}
       </div>
 
       {/* Category pills */}
@@ -425,6 +451,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
                     {inCart > 0 && <span className="min-w-6 text-center text-sm font-bold text-zinc-900">{inCart}</span>}
                     <button
                       onClick={() => addProduct(product)}
+                      disabled={movingCheck}
                       aria-label={copy.chooseOptions(product.name)}
                       className="h-8 px-3 rounded-full bg-zinc-900 flex items-center gap-1.5 text-xs font-semibold text-white hover:bg-zinc-800 transition-colors"
                     >
@@ -443,6 +470,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
                     <span className="w-6 text-center text-sm font-bold text-zinc-900">{plainQuantity}</span>
                     <button
                       onClick={() => addProduct(product)}
+                      disabled={movingCheck}
                       aria-label={copy.addProduct(product.name)}
                       className="w-8 h-8 rounded-full bg-zinc-900 flex items-center justify-center hover:bg-zinc-800 transition-colors"
                     >
@@ -452,6 +480,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
                 ) : (
                   <button
                     onClick={() => addProduct(product)}
+                    disabled={movingCheck}
                     aria-label={copy.addProduct(product.name)}
                     className="w-8 h-8 rounded-full bg-zinc-900 flex items-center justify-center hover:bg-zinc-800 transition-colors"
                   >
@@ -503,7 +532,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
           )}
           <button
             onClick={handleSubmitOrder}
-            disabled={submitting || Boolean(pendingRound)}
+            disabled={submitting || Boolean(pendingRound) || !canSendToCheck}
             className="w-full py-3.5 bg-zinc-900 text-white font-bold rounded-xl hover:bg-zinc-800 disabled:opacity-60 transition-colors text-sm"
           >
             {submitting ? copy.sending : submitError ? copy.retry : selectedTable ? copy.sendToTable(selectedTable.name) : copy.sendCounterOrder}
@@ -524,6 +553,7 @@ export default function WaiterPage({ actorId, tenantId, tenantName, tables, cate
           ingredientCustomizationEnabled={capabilities.ingredientCustomization}
           productIngredients={ingredientsOf(sheetProduct.id)}
           onAddToCart={(selectedOptions, unitPrice, note, ingredientModifications, editorState, quantity) => {
+            if (tableCheck.changing.current) return
             setCart(prev => addWaiterLine(prev, {
               product: sheetProduct,
               quantity: quantity ?? 1,

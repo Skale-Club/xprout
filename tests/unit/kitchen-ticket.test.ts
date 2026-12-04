@@ -51,4 +51,11 @@ describe('kitchen ticket', () => {
     }))
     for (const label of ['ENTREGA', 'OBS', 'Sem Onion', 'Pagamento a verificar', '36,16']) expect(html).toContain(label)
   })
+
+  it('sends handoff to the current table and retains the original table on the ticket', () => {
+    const html = render({ order_type: 'dine_in', table_name: 'Table 4', check_table_name: 'Table 7', pos_table_check_id: 'fixture' })
+    expect(html).toContain('DINE IN · Table 7')
+    expect(html).toContain('Originally ordered at Table 4')
+    expect(html).toContain('Payment on table check')
+  })
 })

@@ -6,6 +6,7 @@ import { googleReviewLink } from '@/lib/site/review-link'
 import dynamic from 'next/dynamic'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { idempotencyKeyFor, type IdempotencySlot } from '@/lib/orders/idempotency-client'
+import { cashCurrencyDigits } from '@/lib/orders/cash-money'
 import { checkoutFieldsFrom, isPlausibleEmail } from '@/lib/orders/checkout-fields'
 import { useRouter } from 'next/navigation'
 import Image from 'next/image'
@@ -20,6 +21,8 @@ import type { GroupWithOptions } from '@/app/(admin)/menu/products/[id]/page'
 import { type CartItem, type CartAddedVia, type CartEditorState, buildCartKey, getProductImages, isProductVisibleInFeed, summarizeOptions } from './menu-utils'
 import { arOrderSummary, dishQuantity, lineToDecrement } from './ar-cart'
 import { getGuestCopy } from './guest-copy'
+import { guestTableCheckCopy } from './table-check-copy'
+import { digestCheckoutCart, useTableCheckInvite } from './use-table-check-invite'
 import WaiterCallButtons from './WaiterCallButtons'
 import { fill, formatMoney, formatWeekday, getMenuCopy, localeFor, matchDeviceLanguage } from './menu-i18n'
 import { computeOpenState, resolveTimeZone } from '@/lib/chat-context'
@@ -218,6 +221,10 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const orderingTable = directOrdersEnabled ? table : null
   const locationId = (tableLocation ?? location)?.id ?? null
   const tableLinkId = (orderingTable ?? waiterCallTable)?.id
+  const tableCheck = useTableCheckInvite(tenant.id, capabilities.dineIn ? orderingTable?.id : undefined)
+  const [orderOnTableCheck, setOrderOnTableCheck] = useState(false)
+  const [confirmedOrderTotal, setConfirmedOrderTotal] = useState<number | null>(null)
+  const [recoveredSeparateCart, setRecoveredSeparateCart] = useState(false)
   const menuLink = (href: string) => withTableContext(href, tableLinkId, tableLocation?.id)
   const atTable = !!orderingTable
   // A table link means the guest is eating here: the order goes to that table.
@@ -228,6 +235,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
   const [selectedProductSource, setSelectedProductSource] = useState<'grid' | 'featured' | 'detail' | 'cart' | 'feed' | 'upsell'>('detail')
   const [selectedLanguage, setSelectedLanguage] = useState(initialLanguage ?? menu?.language ?? 'en')
+  const tableCheckCopy = guestTableCheckCopy(selectedLanguage)
   // Dish content in the guest's language (falls back to the base text). Each
   // localized item keeps `base_name`, which is what orders send the kitchen.
   const baseLanguage = menu?.language ?? null
@@ -276,6 +284,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const [analyticsDebug, setAnalyticsDebug] = useState(false)
   const categoryRefs = useRef<Record<string, HTMLElement | null>>({})
   const orderAttemptRef = useRef<IdempotencySlot | null>(null)
+  const sendingOrder = useRef(false)
   const categoryButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const categoryFilterRef = useRef<HTMLDivElement | null>(null)
 
@@ -542,7 +551,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   }
 
   async function submitOrder() {
-    if (!directOrdersEnabled) return
+    if (!directOrdersEnabled || sendingOrder.current) return
     // The phone is always required; the name and the receipt email as the restaurant set them.
     if (!customerPhone.trim()) {
       setOrderError(copy.errPhone)
@@ -565,6 +574,9 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       return
     }
 
+    const pendingRound = tableCheck.pendingAttempt()
+    const sharedToken = pendingRound?.token ?? tableCheck.tokenForSubmit()
+    sendingOrder.current = true
     setSubmittingOrder(true)
     setOrderError(null)
 
@@ -579,7 +591,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       ...orderFields,
       ...(taxPromoReady && promo ? { promo_code: promo.code } : {}),
       ...(loyaltyOn && useReward && !promo ? { use_loyalty_reward: true } : {}),
-      ...(scheduling && scheduledFor != null ? { scheduled_for: new Date(scheduledFor).toISOString() } : {}),
+      ...(!sharedToken && scheduling && scheduledFor != null ? { scheduled_for: new Date(scheduledFor).toISOString() } : {}),
       // An address that is not plausible is left out rather than blocking the order.
       ...(receiptEmail ? { customer_email: receiptEmail } : {}),
       customer_language: selectedLanguage,
@@ -587,6 +599,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       marketing_email_opt_in: contact.emailOptIn && !!receiptEmail,
       location_id: locationId,
       table_id: orderingTable ? orderingTable.id : undefined,
+      ...(sharedToken ? { table_check_token: sharedToken } : {}),
       menu_id: menu?.id ?? null,
       analytics_session_id: analyticsTracker?.sessionId ?? null,
       items: cart.map(item => ({
@@ -604,43 +617,80 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
     orderAttemptRef.current = idempotencyKeyFor(orderAttemptRef.current, orderPayload)
 
     try {
-      const response = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': orderAttemptRef.current.key },
-        body: JSON.stringify(orderPayload),
-      })
-
-      const data = await response.json()
-
-      if (!response.ok) {
-        if (data?.code === 'promo_invalid') {
-          setPromo(null)
-          throw new Error(copy.promoInvalid)
-        }
-        if (data?.code === 'schedule_invalid' && typeof data.error === 'string') throw new Error(data.error)
-        throw new Error(copy.errSubmit)
+      const cartDigest = sharedToken ? await digestCheckoutCart(cart).catch(() => null) : null
+      let accepted: { id: string; total: number; on_table_check?: boolean; requires_payment?: boolean } | null = null
+      if (pendingRound) {
+        const recovered = await tableCheck.findAttempt(pendingRound).catch(() => { throw new Error(tableCheckCopy.recovery) })
+        if (recovered) accepted = { ...recovered, on_table_check: true }
       }
+      let wasRecovered = Boolean(accepted)
+      if (!accepted) {
+        const attemptKey = pendingRound?.attemptKey ?? orderAttemptRef.current.key
+        if (sharedToken) tableCheck.rememberAttempt(sharedToken, attemptKey, pendingRound?.cartDigest ?? cartDigest)
+        const response = await fetch('/api/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attemptKey },
+          body: JSON.stringify(orderPayload),
+          ...(sharedToken ? { signal: AbortSignal.timeout(20_000) } : {}),
+        })
+        const result = await response.json()
+        if (!response.ok) {
+          if (sharedToken && response.status < 500) {
+            if (response.status === 409 && pendingRound) {
+              const recovered = await tableCheck.findAttempt(pendingRound).catch(() => { throw new Error(tableCheckCopy.recovery) })
+              if (recovered) {
+                accepted = { ...recovered, on_table_check: true }
+                wasRecovered = true
+              }
+            }
+            if (!accepted && !pendingRound) tableCheck.clearAttempt()
+          }
+          if (!accepted) {
+            if (result?.code === 'promo_invalid') {
+              setPromo(null)
+              throw new Error(copy.promoInvalid)
+            }
+            if (result?.code === 'schedule_invalid' && typeof result.error === 'string') throw new Error(result.error)
+            if (result?.code === 'table_check_unavailable') {
+              tableCheck.clearAttempt()
+              tableCheck.refresh()
+              throw new Error(tableCheckCopy.expired)
+            }
+            throw new Error(copy.errSubmit)
+          }
+        } else if (typeof result.id === 'string' && typeof result.total === 'number') {
+          accepted = result
+        }
+      }
+      if (!accepted) throw new Error(copy.errSubmit)
       // Placed: an identical cart later is a new order.
       orderAttemptRef.current = null
+      if (sharedToken) tableCheck.clearAttempt()
 
       // Customer (QR / public-menu) orders that require online payment skip the
       // "order placed" screen and go straight to the Stripe checkout. The order
       // already exists in 'awaiting_payment' and only reaches the kitchen once
       // the payment webhook flips it to 'paid'.
-      if (data.requires_payment) {
+      if (accepted.requires_payment) {
         // The order now exists (awaiting payment): the cart and the form are
         // spent, so coming back to the menu must not offer them again.
         removeStored(browserStorage('local'), cartKey)
         removeStored(browserStorage('session'), screenKey)
         setCart([])
-        router.push(`/checkout/${data.id}`)
+        router.push(`/checkout/${accepted.id}`)
         return
       }
 
-      setConfirmedCart([...cart])
-      setConfirmedScheduledFor(scheduling ? scheduledFor : null)
-      setOrderId(data.id)
+      setConfirmedCart(wasRecovered ? [] : [...cart])
+      setConfirmedOrderTotal(accepted.total)
+      setOrderOnTableCheck(accepted.on_table_check === true)
+      const keepCart = wasRecovered && (!cartDigest || pendingRound?.cartDigest !== cartDigest)
+      setRecoveredSeparateCart(keepCart)
+      if (accepted.on_table_check === true) tableCheck.refresh()
+      setConfirmedScheduledFor(scheduling && !sharedToken ? scheduledFor : null)
+      setOrderId(accepted.id)
       setOrderSuccess(true)
+      if (keepCart) return
       setCart([])
       setCustomerName('')
       setCustomerPhone('')
@@ -657,6 +707,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
     } catch (error) {
       setOrderError(error instanceof Error && error.message ? error.message : copy.errSubmit)
     } finally {
+      sendingOrder.current = false
       setSubmittingOrder(false)
     }
   }
@@ -1224,6 +1275,23 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
               </p>
               {waiterCallTable && (
                 <WaiterCallButtons slug={tenant.slug} tableId={waiterCallTable.id} copy={getGuestCopy(selectedLanguage)} primaryColor={primaryColor} />
+              )}
+            </div>
+          )}
+          {tableCheck.invite && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-zinc-700">
+              <p role="status">
+                {tableCheck.invite.expired ? tableCheckCopy.expired : tableCheck.invite.balance
+                  ? <>{tableCheckCopy.due} <strong className="tabular-nums">{formatMoney(
+                    tableCheck.invite.balance.dueMinor / 10 ** cashCurrencyDigits(tableCheck.invite.balance.currency),
+                    tableCheck.invite.balance.currency, selectedLanguage,
+                  )}</strong></>
+                  : tableCheckCopy.joined}
+              </p>
+              {tableCheck.invite.expired && (
+                <button type="button" className="min-h-11 font-semibold underline underline-offset-2" onClick={tableCheck.leave}>
+                  {tableCheckCopy.leave}
+                </button>
               )}
             </div>
           )}
@@ -1819,6 +1887,10 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           locale={localeFor(selectedLanguage)}
           submittingOrder={submittingOrder}
           orderSuccess={orderSuccess}
+          confirmedTotalOverride={confirmedOrderTotal}
+          tableCheckMessage={orderSuccess
+            ? (recoveredSeparateCart ? tableCheckCopy.recovered : orderOnTableCheck ? tableCheckCopy.added : null)
+            : tableCheck.invite ? (tableCheck.invite.expired ? tableCheckCopy.expired : tableCheckCopy.joined) : null}
           orderError={orderError}
           orderId={orderId}
           primaryColor={primaryColor}
@@ -1869,7 +1941,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           useReward={useReward}
           onUseRewardChange={setUseReward}
           signInHref={`/${tenant.slug}/me`}
-          scheduling={scheduling}
+          scheduling={tableCheck.invite ? null : scheduling}
           scheduledFor={scheduledFor}
           onScheduledForChange={setScheduledFor}
           confirmedScheduledFor={confirmedScheduledFor}

@@ -50,6 +50,10 @@ export async function orderTransaction<T>(source: Pick<pg.Pool, 'connect'>, writ
 export const withOwnedOrders = <T>(tenantId: string, write: boolean, operation: (repository: OwnedOrderRepository) => Promise<T>) =>
   orderTransaction(ownedPool(), write, query => operation(new OwnedOrderRepository(query, tenantId)))
 
+export function ownedOrderTransaction<T>(write: boolean, operation: (query: OrderQuery) => Promise<T>) {
+  return orderTransaction(ownedPool(), write, operation)
+}
+
 /** One repeatable-read snapshot for the initial server-rendered kitchen board. */
 export function readOwnedOrdersKdsPage(context: OrderContext) {
   return withOwnedOrders(context.tenantId, false, repository => repository.kdsBootstrap(context))

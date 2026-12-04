@@ -1,8 +1,12 @@
 import type { AdminMenuQuery } from './admin-menus'
+import { orderPaymentEvidenceColumns } from './orders'
 
 export async function readWaiterTableOrders(query: AdminMenuQuery, tenantId: string) {
-  const result = await query(`SELECT id,table_id,table_name,location_id,status FROM public.orders WHERE tenant_id=$1
-    AND status IN ('pending','paid','preparing','ready') AND table_name IS NOT NULL LIMIT 1001`, [tenantId])
+  const hasChecks = (await orderPaymentEvidenceColumns(query)).includes('pos_table_check_id')
+  const table = hasChecks ? 'coalesce(c.table_id,o.table_id) AS table_id,coalesce(c.table_name,o.table_name) AS table_name' : 'o.table_id,o.table_name'
+  const checks = hasChecks ? 'LEFT JOIN public.pos_table_checks c ON c.id=o.pos_table_check_id AND c.tenant_id=o.tenant_id AND c.location_id=o.location_id' : ''
+  const result = await query(`SELECT o.id,${table},o.location_id,o.status FROM public.orders o ${checks} WHERE o.tenant_id=$1
+    AND o.status IN ('pending','paid','preparing','ready') AND o.table_name IS NOT NULL LIMIT 1001`, [tenantId])
   return result.rows.length > 1000 ? null : result.rows
 }
 

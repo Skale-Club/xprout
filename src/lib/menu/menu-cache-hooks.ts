@@ -30,6 +30,7 @@ export function menuCacheActionFor(method: string, pathname: string): MenuCacheA
   const path = pathname.replace(/\/+$/, '')
   if (path === '/api/admin/revalidate') return null // the route revalidates itself
   if (path === '/api/admin/pos-register') return null
+  if (path === '/api/admin/pos-table-checks') return null
   if (path.startsWith('/api/admin/') || path.startsWith('/api/tenant/')) return { kind: 'current' }
   if (path.startsWith('/api/superadmin/settings') || path.startsWith('/api/superadmin/plans')) return { kind: 'all' }
   if (path === '/api/stripe/webhooks') return { kind: 'all' }

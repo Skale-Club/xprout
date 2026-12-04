@@ -19,20 +19,23 @@ const COPY = {
   'en-US': {
     dine_in: 'DINE IN', pickup: 'PICKUP', delivery: 'DELIVERY', order: 'ORDER', for: 'FOR', asap: 'ASAP', placed: 'Placed',
     note: 'NOTE', discount: 'Discount', tax: 'Tax', fee: 'Delivery', tip: 'Tip', total: 'TOTAL',
-    refunded: 'Cash refund recorded', cash: 'Cash received', confirmed: 'Payment confirmed',
+    refunded: 'Cash refund recorded', cash: 'Cash received', confirmed: 'Payment confirmed', shared: 'Payment on table check',
     unconfirmed: 'Payment not confirmed', counter: 'Pay at the counter', unknown: 'Payment unverified',
+    fromTable: 'Originally ordered at',
     ingredients: { withoutNamed: 'No {name}', extraNamed: 'Extra {name}', addedNamed: '+ {name}' },
   },
   'pt-BR': {
     dine_in: 'NO LOCAL', pickup: 'RETIRADA', delivery: 'ENTREGA', order: 'PEDIDO', for: 'PARA', asap: 'O QUANTO ANTES', placed: 'Recebido às',
     note: 'OBS', discount: 'Desconto', tax: 'Tributos', fee: 'Entrega', tip: 'Gorjeta', total: 'TOTAL',
-    refunded: 'Estorno em dinheiro registrado', cash: 'Dinheiro recebido', confirmed: 'Pagamento confirmado',
+    refunded: 'Estorno em dinheiro registrado', cash: 'Dinheiro recebido', confirmed: 'Pagamento confirmado', shared: 'Pagamento na conta da mesa',
     unconfirmed: 'Pagamento pendente', counter: 'Pagar no caixa', unknown: 'Pagamento a verificar',
+    fromTable: 'Pedido originalmente na mesa',
     ingredients: { withoutNamed: 'Sem {name}', extraNamed: 'Extra de {name}', addedNamed: '+ {name}' },
   },
 }
 
 function paymentLabel(order: TicketOrder & Extra, copy: typeof COPY[PosLocale]): string {
+  if (order.pos_table_check_id) return copy.shared
   if ((order.cash_refunded_minor ?? 0) > 0) return copy.refunded
   if (order.cash_collection_id) return copy.cash
   if (order.payment_confirmed_at || order.status === 'paid') return copy.confirmed
@@ -47,6 +50,7 @@ export function KitchenTicket({ order, restaurantName, timeZone, formatMoney, lo
 }) {
   const o = order as TicketOrder & Extra
   const copy = COPY[locale]
+  const serviceTable = o.check_table_name ?? o.table_name
   const zone = timeZone || undefined
   const placed = new Date(o.created_at).toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', timeZone: zone })
   const scheduledMs = o.scheduled_for ? Date.parse(o.scheduled_for) : NaN
@@ -61,7 +65,8 @@ export function KitchenTicket({ order, restaurantName, timeZone, formatMoney, lo
     <div className="kds-ticket" data-testid="kitchen-ticket">
       {restaurantName && <p className="kds-ticket-name">{restaurantName}</p>}
       <p className="kds-ticket-number">#{o.id.slice(0, 8).toUpperCase()}</p>
-      <p className="kds-ticket-big">{copy[o.order_type] ?? copy.order}{o.table_name ? ` · ${o.table_name}` : ''}</p>
+      <p className="kds-ticket-big">{copy[o.order_type] ?? copy.order}{serviceTable ? ` · ${serviceTable}` : ''}</p>
+      {o.check_table_name && o.table_name && o.check_table_name !== o.table_name && <p>{copy.fromTable} {o.table_name}</p>}
       <p className="kds-ticket-big">{customerDisplayName(o.customer_name, o.customer_phone)}</p>
       <p className={Number.isFinite(scheduledMs) ? 'kds-ticket-badge' : 'kds-ticket-big'}>{when}</p>
       <p>{copy.placed} {placed}</p>

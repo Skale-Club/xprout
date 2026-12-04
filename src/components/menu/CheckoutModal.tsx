@@ -44,7 +44,7 @@ function findMatchingZone(zipcode: string | undefined, zones: DeliveryZone[] | u
  * above the keys; Enter moves to the next field and, in the last one, places
  * the order.
  */
-export default function CheckoutModal({ cart, confirmedCart, currency, lang, customerName, customerPhone, submittingOrder, orderSuccess, orderError, orderId, primaryColor, orderTypeConfig, tableName = null, orderType, deliveryStreet, deliveryComplement, deliveryZipcode, deliveryCity, deliveryNotes, deliveryZones, deliveryZonesOnly = false, tipsEnabled, tipPercentages, tipCents, onTipChange, tenantId, taxBps = 0, promoEnabled = false, promo = null, onPromoChange, loyalty, useReward, onUseRewardChange, signInHref, scheduling = null, scheduledFor = null, onScheduledForChange, confirmedScheduledFor = null, phoneContext = null, locale = 'en', restaurantName = '', contact = { email: '', smsOptIn: false, emailOptIn: false }, checkoutFields = DEFAULT_CHECKOUT_FIELDS, onContactChange, onOrderTypeChange, onDeliveryFieldChange, onClose, onBack, onCustomerNameChange, onCustomerPhoneChange, onSubmit }: {
+export default function CheckoutModal({ cart, confirmedCart, confirmedTotalOverride, currency, lang, customerName, customerPhone, submittingOrder, orderSuccess, tableCheckMessage, orderError, orderId, primaryColor, orderTypeConfig, tableName = null, orderType, deliveryStreet, deliveryComplement, deliveryZipcode, deliveryCity, deliveryNotes, deliveryZones, deliveryZonesOnly = false, tipsEnabled, tipPercentages, tipCents, onTipChange, tenantId, taxBps = 0, promoEnabled = false, promo = null, onPromoChange, loyalty, useReward, onUseRewardChange, signInHref, scheduling = null, scheduledFor = null, onScheduledForChange, confirmedScheduledFor = null, phoneContext = null, locale = 'en', restaurantName = '', contact = { email: '', smsOptIn: false, emailOptIn: false }, checkoutFields = DEFAULT_CHECKOUT_FIELDS, onContactChange, onOrderTypeChange, onDeliveryFieldChange, onClose, onBack, onCustomerNameChange, onCustomerPhoneChange, onSubmit }: {
   cart: CartItem[]
   confirmedCart: CartItem[]
   currency: string
@@ -53,6 +53,8 @@ export default function CheckoutModal({ cart, confirmedCart, currency, lang, cus
   customerPhone: string
   submittingOrder: boolean
   orderSuccess: boolean
+  confirmedTotalOverride?: number | null
+  tableCheckMessage?: string | null
   orderError: string | null
   orderId: string | null
   primaryColor?: string
@@ -127,7 +129,7 @@ export default function CheckoutModal({ cart, confirmedCart, currency, lang, cus
   const onPrimary = computePrimaryForeground(primary)
 
   const total = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
-  const confirmedTotal = confirmedCart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
+  const confirmedTotal = confirmedTotalOverride ?? confirmedCart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
   const tipAmount = (tipCents ?? 0) / 100
   const matchedZone = findMatchingZone(deliveryZipcode, deliveryZones)
   const deliveryFeeCents = orderType === 'delivery'
@@ -251,7 +253,7 @@ export default function CheckoutModal({ cart, confirmedCart, currency, lang, cus
                   <Check className="size-8 text-emerald-600" strokeWidth={2.5} />
                 </div>
                 <p className="mt-4 text-[22px] font-semibold tracking-tight text-zinc-900">{copy.orderPlaced}</p>
-                <p className="mt-1 max-w-xs text-[15px] text-zinc-600">{copy.orderThankYou}</p>
+                <p className="mt-1 max-w-xs text-[15px] text-zinc-600">{tableCheckMessage ?? copy.orderThankYou}</p>
                 <p className="mt-4 rounded-full bg-white px-4 py-2 font-mono text-sm font-semibold text-zinc-700 shadow-card">
                   {copy.orderNumber} #{orderId.slice(0, 8).toUpperCase()}
                 </p>
@@ -283,6 +285,7 @@ export default function CheckoutModal({ cart, confirmedCart, currency, lang, cus
           ) : (
             <form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={e => { e.preventDefault(); if (!submittingOrder) onSubmit() }}>
               <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
+                {tableCheckMessage && <p role="status" className="rounded-2xl bg-white px-4 py-3 text-[14px] text-zinc-700">{tableCheckMessage}</p>}
                 {/* What you're ordering */}
                 <Card>
                   <div className="flex items-center justify-between gap-3 px-4 pt-3">

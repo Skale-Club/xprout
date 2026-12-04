@@ -13,6 +13,16 @@ function fixture(current=snapshot()){
   return{repo,access,gateway}
 }
 describe('owned payment intent orchestration',()=>{
+  it('never opens a separate Stripe intent for a round already linked to a table check', async () => {
+    const current = snapshot()
+    current.order.status = 'pending'
+    current.order.pos_table_check_id = randomUUID()
+    const { gateway, access } = fixture(current)
+    await expect(getOwnedPaymentIntent({ tenantId: tenant, orderId: id, amountDollars: 20 }, gateway, access))
+      .rejects.toMatchObject({ status: 409 })
+    expect(gateway.create).not.toHaveBeenCalled()
+    expect(gateway.retrieve).not.toHaveBeenCalled()
+  })
   it('defaults off and charges database amount/tip/currency/fee without trusting caller prices',async()=>{
     expect(paymentsDataOwned({})).toBe(false)
     const f=fixture()

@@ -13,6 +13,7 @@ import { EMAIL_COLUMN, EMAIL_STATUSES, buildEmailData } from '../orders/order-em
 import { KDS_HISTORY_LIMIT, KDS_WORK_LIMIT, KDS_WORK_LIMIT_MESSAGE, KDS_WORK_STATUSES, kdsHistoryCutoff, sortKdsOrders } from '../orders/kds-order-list'
 import { restaurantTableLocationReady } from './restaurant-table-locations'
 import { restaurantPosLocale, type PosLocale } from '../orders/pos-locale'
+import { lockTableCheckForOrder, readTableCheckBalance, tableCheckSchemaReady } from './pos-table-checks'
 import type { OrderEmailData, OrderEmailKind } from '../orders/order-emails'
 import type { Order, OrderItem, UserRole } from '@/types/database'
 
@@ -96,8 +97,9 @@ export const SCHEDULED_ORDER_COLUMNS = ' scheduled_for'
 
 export async function orderPaymentEvidenceColumns(query: OrderQuery) {
   const result = await query(`SELECT column_name FROM information_schema.columns WHERE table_schema='public'
-    AND table_name='orders' AND column_name IN ('payment_confirmed_at','cash_collection_id','cash_refunded_minor')`)
-  return ['payment_confirmed_at', 'cash_collection_id', 'cash_refunded_minor'].filter(column => result.rows.some(row => row.column_name === column))
+    AND table_name='orders' AND column_name IN ('payment_confirmed_at','cash_collection_id','cash_refunded_minor','pos_table_check_id')`)
+  return ['payment_confirmed_at', 'cash_collection_id', 'cash_refunded_minor', 'pos_table_check_id']
+    .filter(column => result.rows.some(row => row.column_name === column))
 }
 export const ITEM_COLUMNS = 'id order_id product_id product_name quantity unit_price selected_options notes ingredient_modifications added_via'
 const SETTINGS_COLUMNS = 'orders_enabled direct_orders_enabled table_management_enabled whatsapp_orders_enabled whatsapp tips_enabled item_notes_enabled ingredient_customization_enabled dine_in_enabled pickup_enabled delivery_enabled upsell_enabled delivery_fee_cents currency country amber_threshold_minutes red_threshold_minutes region'
@@ -226,6 +228,50 @@ export class OwnedOrderRepository {
     const columns = await restaurantTableLocationReady(this.query) ? 'id name location_id' : 'id name'
     return ok(rows<{ id: string; name: string; location_id?: string | null }>(await this.query(`SELECT ${projected(columns, 't')} AS row FROM public.restaurant_tables t
       WHERE t.tenant_id=$1 AND t.id=$2 AND t.is_active=true LIMIT 1 FOR SHARE`, [this.tenantId, id]), 1)[0] ?? null)
+  }
+  async lockSharedCheck(input: { tableId: string; locationId: string | null; checkId?: string; token?: string; replayKey: string }) {
+    if (!(await tableCheckSchemaReady(this.query))) throw new OrderDataError(503, 'Table checks are unavailable')
+    try {
+      return await lockTableCheckForOrder(this.query, { tenantId: this.tenantId, ...input })
+    } catch (error) {
+      if (!(error instanceof OrderDataError) || error.status !== 404) throw error
+      const archive = await this.query("SELECT to_regclass('public.pos_table_check_retired_invites') IS NOT NULL AS ready")
+      if (archive.rows[0]?.ready !== true) throw error
+      // A moved table never accepts new rounds under an old invitation. The
+      // existing idempotency key and original table authorize only a replay.
+      const known = (await this.query(`SELECT c.id,c.currency,c.location_id AS "locationId",to_jsonb(c.closed_at) AS "closedAt"
+        FROM public.orders o JOIN public.pos_table_checks c ON c.id=o.pos_table_check_id AND c.tenant_id=o.tenant_id
+          AND c.location_id=o.location_id
+        WHERE o.tenant_id=$1 AND ($2::uuid IS NULL OR o.location_id=$2) AND o.table_id=$3 AND o.idempotency_key=$4
+          AND (($5::uuid IS NOT NULL AND c.id=$5) OR ($6::text IS NOT NULL AND EXISTS (
+            SELECT 1 FROM public.pos_table_check_retired_invites previous
+            WHERE previous.check_id=c.id AND previous.tenant_id=o.tenant_id AND previous.location_id=o.location_id
+              AND previous.table_id=o.table_id AND previous.token_digest=sha256(convert_to($6,'UTF8'))
+          ))) FOR UPDATE OF c`,
+      [this.tenantId, input.locationId, input.tableId, input.replayKey, input.checkId ?? null, input.token ?? null])).rows[0]
+      if (typeof known?.id !== 'string' || typeof known.currency !== 'string' || typeof known.locationId !== 'string') throw error
+      return { id: known.id, currency: known.currency, locationId: known.locationId, closedAt: typeof known.closedAt === 'string' ? known.closedAt : null }
+    }
+  }
+  async attachSharedCheck(orderId: string, checkId: string, replayed: boolean) {
+    if (replayed) {
+      const result = await this.query('SELECT id FROM public.orders WHERE tenant_id=$1 AND id=$2 AND pos_table_check_id=$3',
+        [this.tenantId, orderId, checkId])
+      if (result.rows.length !== 1) throw new OrderDataError(409, 'This order attempt belongs to another check')
+      return
+    }
+    const result = await this.query(`UPDATE public.orders SET pos_table_check_id=$3
+      WHERE tenant_id=$1 AND id=$2 AND pos_table_check_id IS NULL RETURNING id`, [this.tenantId, orderId, checkId])
+    if (result.rows.length !== 1) throw new OrderDataError(409, 'The order could not be linked to the table check')
+  }
+  async staffNeedsSharedCheck(tableId: string, locationId: string, replayKey: string | null) {
+    if (!(await tableCheckSchemaReady(this.query))) return false
+    const result = await this.query(`SELECT EXISTS (
+      SELECT FROM public.pos_table_checks WHERE tenant_id=$1 AND location_id=$2 AND table_id=$3 AND closed_at IS NULL
+    ) AND NOT EXISTS (
+      SELECT FROM public.orders WHERE tenant_id=$1 AND location_id=$2 AND table_id=$3 AND idempotency_key=$4 AND pos_table_check_id IS NULL
+    ) AS required`, [this.tenantId, locationId, tableId, replayKey])
+    return result.rows[0]?.required === true
   }
   async products(ids: string[]) {
     this.productIds(ids)
@@ -414,6 +460,9 @@ export class OwnedOrderRepository {
       + ((await loyaltyReady(this.query)) ? LOYALTY_ORDER_COLUMNS : '')
     const evidence = await orderPaymentEvidenceColumns(this.query)
     const selectColumns = [...columns.split(' '), ...evidence].join(',')
+    const checkTable = evidence.includes('pos_table_check_id')
+      ? `'check_table_name',(SELECT c.table_name FROM public.pos_table_checks c
+        WHERE c.id=o.pos_table_check_id AND c.tenant_id=o.tenant_id AND c.location_id=o.location_id),` : ''
     const result = await this.query(`WITH work AS MATERIALIZED (
       SELECT ${selectColumns} FROM public.orders o WHERE o.tenant_id=$1 AND o.status=ANY($3::text[]) LIMIT ${KDS_WORK_LIMIT + 1}
     ), history AS (
@@ -426,6 +475,7 @@ export class OwnedOrderRepository {
     SELECT NULL::jsonb AS row, true AS exceeded FROM overflow WHERE exceeded
     UNION ALL
     SELECT ${projected(selectColumns.replaceAll(',', ' '), 'o')} || jsonb_build_object(
+      ${checkTable}
       'order_items',COALESCE((SELECT jsonb_agg(items.row ORDER BY items.id) FROM
         (SELECT oi.id,${projected(ITEM_COLUMNS, 'oi')} AS row FROM public.order_items oi WHERE oi.order_id=o.id ORDER BY oi.id LIMIT 1001) items),'[]'::jsonb)
     ) AS row, false AS exceeded
@@ -439,11 +489,19 @@ export class OwnedOrderRepository {
   async move(context: OrderContext, id: string, status: OrderStatus) {
     staff(context, this.tenantId)
     if (!UUID.test(id) || !isOrderStatus(status)) throw new OrderDataError(400, 'Invalid order')
-    const existing = (await this.query('SELECT id,status,order_type FROM public.orders WHERE tenant_id=$1 AND id=$2 LIMIT 1', [this.tenantId, id])).rows[0]
+    const checkColumn = status === 'cancelled' && (await orderPaymentEvidenceColumns(this.query)).includes('pos_table_check_id')
+      ? ',location_id,pos_table_check_id' : ''
+    const existing = (await this.query(`SELECT id,status,order_type${checkColumn} FROM public.orders WHERE tenant_id=$1 AND id=$2 LIMIT 1`, [this.tenantId, id])).rows[0]
     if (!existing) throw new OrderDataError(404, 'Order not found')
     if (!isOrderStatus(existing.status)) throw new OrderDataError(503, 'Order status is unavailable')
     if (existing.status === status) return { id, status }
     if (!canKitchenMove(existing.status, status, String(existing.order_type))) throw new OrderDataError(409, `An order cannot go from ${existing.status} to ${status}`)
+    if (typeof existing.pos_table_check_id === 'string' && typeof existing.location_id === 'string') {
+      const check = await readTableCheckBalance(this.query, {
+        tenantId: this.tenantId, locationId: existing.location_id, checkId: existing.pos_table_check_id,
+      }, true)
+      if (!check || check.closedAt || check.paidMinor > 0) throw new OrderDataError(409, 'This round belongs to a table check with a payment or a completed close')
+    }
     const updated = (await this.query('UPDATE public.orders SET status=$3,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status=$4 RETURNING id,status', [this.tenantId, id, status, existing.status])).rows[0]
     if (!updated) throw new OrderDataError(409, 'The order changed meanwhile, refresh and try again')
     if (status === 'done' || status === 'cancelled') {

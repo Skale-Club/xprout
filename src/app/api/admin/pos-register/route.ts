@@ -15,7 +15,9 @@ const operationSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('cash_in'), ...movement }),
   z.strictObject({ type: z.literal('cash_out'), ...movement }),
   z.strictObject({ type: z.literal('collect'), key, drawerId: id, orderId: id, receivedMinor: money.positive() }),
+  z.strictObject({ type: z.literal('check_collect'), key, drawerId: id, checkId: id, amountMinor: money.positive(), receivedMinor: money.positive() }),
   z.strictObject({ type: z.literal('refund'), ...movement, orderId: id }),
+  z.strictObject({ type: z.literal('check_refund'), ...movement, checkId: id, receiptId: id }),
   z.strictObject({ type: z.literal('close'), key, drawerId: id, countedMinor: money, reason: reason.optional() }),
 ])
 
@@ -25,6 +27,8 @@ async function handle(request: Request) {
   if (!location.success) return NextResponse.json({ error: 'Select a register location' }, { status: 400 })
   try {
     const focus = id.safeParse(params.get('order'))
+    const focusCheck = id.safeParse(params.get('check'))
+    const checkHint: [string?] = focusCheck.success ? [focusCheck.data.toLowerCase()] : []
     if (request.method === 'GET' && params.get('export') === 'close') {
       const close = await exportRegisterClose(location.data)
       return new NextResponse(close.csv, {
@@ -35,13 +39,13 @@ async function handle(request: Request) {
         },
       })
     }
-    if (request.method === 'GET') return NextResponse.json(await registerRequest(location.data, undefined, focus.data))
+    if (request.method === 'GET') return NextResponse.json(await registerRequest(location.data, undefined, focus.data, ...checkHint))
     if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
       return NextResponse.json({ error: 'Expected a JSON request' }, { status: 415 })
     }
     const operation = operationSchema.safeParse(await request.json().catch(() => null))
     if (!operation.success) return NextResponse.json({ error: 'Invalid register operation' }, { status: 400 })
-    return NextResponse.json(await registerRequest(location.data, operation.data, focus.data))
+    return NextResponse.json(await registerRequest(location.data, operation.data, focus.data, ...checkHint))
   } catch (error) {
     if (error instanceof OrderDataError) return NextResponse.json({ error: error.message }, { status: error.status })
     throw error

@@ -25,6 +25,7 @@ const result = <T>(data: T) => ({ data, error: null })
 const repository = {
   tenantSettings: vi.fn(), capabilities: vi.fn(), stripeEnabled: vi.fn(), products: vi.fn(), optionGroups: vi.fn(),
   ingredients: vi.fn(), deliveryZones: vi.fn(), create: vi.fn(), list: vi.fn(), move: vi.fn(), recordAnalytics: vi.fn(), taxPromo: vi.fn(), deliveryRules: vi.fn(), checkoutFields: vi.fn(), contactReady: vi.fn(), recordContact: vi.fn(), recordTaxPromo: vi.fn(), scheduling: vi.fn(), recordScheduledFor: vi.fn(),
+  table: vi.fn(), location: vi.fn(), lockSharedCheck: vi.fn(), attachSharedCheck: vi.fn(), staffNeedsSharedCheck: vi.fn(),
 }
 const input = { tenant_id: tenantId, customer_name: 'Guest', customer_phone: '5550100200', items: [{ product_id: productId, quantity: 2, unit_price: 0.01, product_name: 'Forged label' }] }
 const request = (body: unknown, path = '/api/orders', method = 'POST') => new Request(`http://localhost${path}`, { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json','Idempotency-Key': 'offline-checkout-key' } })
@@ -57,6 +58,59 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
 
 describe('owned orders route source selection', () => {
+  describe('shared table check checkout', () => {
+    const tableId = randomUUID(), locationId = randomUUID(), checkId = randomUUID()
+    const token = 'x'.repeat(32)
+    const tableInput = { ...input, order_type: 'dine_in', table_id: tableId, location_id: locationId }
+
+    beforeEach(() => {
+      vi.stubEnv('OWNED_AUTH_ENABLED', 'true')
+      vi.stubEnv('POS_CASH_PILOTS', `${tenantId}:${locationId}`)
+      vi.stubEnv('POS_TABLE_CHECK_PILOTS', `${tenantId}:${locationId}`)
+      repository.tenantSettings.mockResolvedValue(result({ id: tenantId, is_active: true, tenant_settings: { ...settings, currency: 'USD' } }))
+      repository.table.mockResolvedValue(result({ id: tableId, name: 'Table 4', location_id: locationId }))
+      repository.location.mockResolvedValue(result({ id: locationId }))
+      repository.stripeEnabled.mockResolvedValue(true)
+      repository.lockSharedCheck.mockResolvedValue({ id: checkId, currency: 'USD', locationId, closedAt: null })
+    })
+
+    it('adds a valid invited guest round to the check using the catalog and a single kitchen order', async () => {
+      const response = await POST({ ...tableInput, table_check_token: token })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ id, total: 25, requires_payment: false, on_table_check: true })
+      expect(repository.lockSharedCheck).toHaveBeenCalledWith({
+        checkId: undefined, token, tableId, locationId, replayKey: 'offline-checkout-key',
+      })
+      expect(repository.create.mock.calls[0][0]).toMatchObject({ status: 'pending', table_id: tableId, total: 25 })
+      expect(repository.attachSharedCheck).toHaveBeenCalledWith(id, checkId, false)
+      expect(repository.stripeEnabled).not.toHaveBeenCalled()
+    })
+
+    it('denies a guest supplying a staff-only check reference or an expired invitation', async () => {
+      const denied = await POST({ ...tableInput, table_check_id: checkId })
+      expect(denied.status).toBe(409)
+      expect(repository.lockSharedCheck).not.toHaveBeenCalled()
+      repository.lockSharedCheck.mockRejectedValue(new OrderDataError(409, 'This table check is closed'))
+      const closed = await POST({ ...tableInput, table_check_token: token })
+      expect(closed.status).toBe(409)
+      expect(await closed.json()).toMatchObject({ code: 'table_check_unavailable' })
+      expect(repository.create).not.toHaveBeenCalled()
+    })
+
+    it('keeps plain guest checkout online and requires a current check for a waiter when the table already has one', async () => {
+      const guest = await POST(tableInput)
+      expect(await guest.json()).toMatchObject({ requires_payment: true })
+      expect(repository.attachSharedCheck).not.toHaveBeenCalled()
+      mocks.effective.mockResolvedValue({ tenantId, role: 'store-staff' })
+      repository.staffNeedsSharedCheck.mockResolvedValue(true)
+      const staleWaiter = await POST(tableInput)
+      expect(staleWaiter.status).toBe(409)
+      const attached = await POST({ ...tableInput, table_check_id: checkId })
+      expect(attached.status).toBe(200)
+      expect(repository.attachSharedCheck).toHaveBeenCalledWith(id, checkId, false)
+    })
+  })
+
   it('keeps native UUID order ownership while requiring current phone evidence for private menus',async()=>{
     vi.stubEnv('OWNED_AUTH_ENABLED','true');mocks.customer.mockResolvedValue({userId:foreign,phoneE164:null})
     expect((await POST(input)).status).toBe(200)
