@@ -9,7 +9,8 @@ import { readNativeTenantCapabilities } from './tenant-plan'
 import { orderTransaction } from './orders-runtime'
 import { OrderDataError, orderPaymentEvidenceColumns, ordersDataOwned, type OrderQuery } from './orders'
 import { sharedRuntimePool } from './shared-pool'
-import { CASH_COLLECTIBLE_STATUSES, TABLE_CHECK_REFUNDABLE_MINOR, cashOrderTotalMinor, mutateCashRegister, readCashRegister, type CashRegisterContext, type CashRegisterOperation } from './pos-cash-register'
+import { CASH_COLLECTIBLE_STATUSES, TABLE_CHECK_ITEM_RECEIPT, TABLE_CHECK_REFUNDABLE_MINOR, cashOrderTotalMinor, mutateCashRegister, readCashRegister, type CashRegisterContext, type CashRegisterOperation } from './pos-cash-register'
+import { checkItemSplitReady, readCheckItemReceipt, readCheckItemSplit } from './pos-check-item-split'
 import { listOpenTableChecks, tableCheckRefundSchemaReady, tableCheckSchemaReady } from './pos-table-checks'
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -94,6 +95,9 @@ async function registerSnapshot(query: OrderQuery, context: CashRegisterContext,
       .sort((first, second) => Number(second.id === focusCheckId) - Number(first.id === focusCheckId))
       .map(({ id, tableName, dueMinor }) => ({ id, tableName, dueMinor }))
     : []
+  const checkItemSplit = focusCheckId && tableChecks.some(check => check.id === focusCheckId) && await checkItemSplitReady(query)
+    ? { checkId: focusCheckId, ...await readCheckItemSplit(query, { tenantId: context.tenantId, locationId: context.locationId, checkId: focusCheckId }) }
+    : undefined
   const refundsReady = drawer.state === 'open' && context.role !== 'store-staff' && evidence.includes('cash_refunded_minor')
   const refundable = refundsReady ? (await query(`SELECT o.id,
       original.amount_minor - o.cash_refunded_minor AS remaining_minor FROM public.orders o
@@ -110,7 +114,7 @@ async function registerSnapshot(query: OrderQuery, context: CashRegisterContext,
     && await tableCheckRefundSchemaReady(query)
   const refundableCheckReceipts = checkRefundsReady ? (await query(`SELECT receipts.* FROM (
     SELECT original.id, checks.id AS check_id, checks.table_name, original.created_at,
-      ${TABLE_CHECK_REFUNDABLE_MINOR} AS remaining_minor
+      ${TABLE_CHECK_REFUNDABLE_MINOR} AS remaining_minor, ${TABLE_CHECK_ITEM_RECEIPT} AS full_refund_only
     FROM public.pos_cash_entries original
     JOIN public.pos_table_checks checks ON checks.id=original.table_check_id AND checks.tenant_id=original.tenant_id
       AND checks.location_id=original.location_id AND checks.closed_at IS NULL AND checks.currency=$3
@@ -121,11 +125,12 @@ async function registerSnapshot(query: OrderQuery, context: CashRegisterContext,
   ORDER BY (receipts.check_id=$4::uuid) DESC NULLS LAST,receipts.created_at DESC,receipts.id DESC LIMIT 100`,
   [context.tenantId, context.locationId, drawer.currency, focusCheckId ?? null])).rows.map(row => ({
     id: String(row.id), checkId: String(row.check_id), tableName: String(row.table_name), remainingMinor: Number(row.remaining_minor),
+    fullRefundOnly: row.full_refund_only === true ? true : undefined,
   })) : undefined
   return {
     shift: drawer.state === 'open' ? { id: drawer.id, openingMinor: drawer.openingMinor, expectedMinor: drawer.expectedMinor, currency: drawer.currency } : null,
     lastClose: drawer.state === 'closed' ? { varianceMinor: drawer.differenceMinor, countedMinor: drawer.countedMinor, closedAt: drawer.closedAt, currency: drawer.currency } : null,
-    eligible, tableChecks, refundable, refundableCheckReceipts, recent, currency: drawer.currency,
+    eligible, tableChecks, checkItemSplit, refundable, refundableCheckReceipts, recent, currency: drawer.currency,
   }
 }
 
@@ -141,6 +146,9 @@ export async function registerRequest(locationId: string, operation?: CashRegist
   return registerTransaction(Boolean(operation), async query => {
     await ensureRegisterAccess(query, actor)
     const updated = operation ? await mutateCashRegister(query, context, operation) : null
+    const itemLines = updated?.entry.itemUnits && updated.entry.tableCheckId
+      ? await readCheckItemReceipt(query, { tenantId: context.tenantId, locationId: context.locationId, checkId: updated.entry.tableCheckId }, updated.entry.id)
+      : undefined
     const result = updated ? {
       entryId: updated.entry.id,
       createdAt: updated.entry.createdAt,
@@ -150,10 +158,14 @@ export async function registerRequest(locationId: string, operation?: CashRegist
       tableCheckId: updated.entry.tableCheckId,
       reversesEntryId: updated.entry.reversesEntryId,
       remainingMinor: updated.entry.remainingMinor,
+      itemUnits: updated.entry.itemUnits,
+      itemLines,
       varianceMinor: updated.drawer.differenceMinor ?? undefined,
       currency: updated.drawer.currency,
     } : undefined
-    return { register: await registerSnapshot(query, context, sharedChecksEnabled, focusOrderId, focusCheckId), result }
+    const effectiveCheckId = operation?.type === 'check_collect' || operation?.type === 'check_refund'
+      ? operation.checkId.toLowerCase() : focusCheckId
+    return { register: await registerSnapshot(query, context, sharedChecksEnabled, focusOrderId, effectiveCheckId), result }
   })
 }
 

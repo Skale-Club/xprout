@@ -7,6 +7,8 @@ import pg from 'pg'
 import { orderTransaction } from '../../src/lib/data/orders-runtime'
 import { readWaiterTableOrders } from '../../src/lib/data/owned-waiter'
 import { OwnedOrderRepository, type OrderQuery } from '../../src/lib/data/orders'
+import { checkItemSplitReady, quoteCheckItemSplit, readCheckItemReceipt, readCheckItemSplit, recordCheckItemSplit } from '../../src/lib/data/pos-check-item-split'
+import type { CheckItemUnit } from '../../src/lib/orders/check-item-split'
 import {
   closeTableCheck, listOpenTableChecks, lockTableCheckForOrder, openTableCheck, readTableCheck, readTableCheckBalance,
   readTableCheckForTable, tableCheckRefundSchemaReady, tableCheckSchemaReady, transferTableCheck, type TableCheckContext,
@@ -25,6 +27,23 @@ const transaction = <T>(work: (query: OrderQuery) => Promise<T>, write = true) =
   return work(sql)
 })
 
+async function rawWrite<T>(work: (query: OrderQuery) => Promise<T>) {
+  const client = await database.connect()
+  const sql: OrderQuery = (statement, parameters) => client.query(statement, parameters)
+  try {
+    await sql('BEGIN')
+    await sql('SET LOCAL ROLE xmartmenu_runtime')
+    const result = await work(sql)
+    await sql('COMMIT')
+    return result
+  } catch (error) {
+    await sql('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
 let legacyOrder: string
 before(async () => {
   const guard = (await query(`SELECT to_regclass('public.orders') IS NULL AS empty,
@@ -40,7 +59,10 @@ before(async () => {
     CREATE TABLE public.orders(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenants(id),
       location_id uuid REFERENCES public.locations(id),table_id uuid REFERENCES public.restaurant_tables(id) ON DELETE SET NULL,
       currency text,status text,total numeric(12,2),payment_intent_id text,payment_confirmed_at timestamptz,idempotency_key text,table_name text);
+    CREATE TABLE public.order_items(id uuid PRIMARY KEY,order_id uuid NOT NULL REFERENCES public.orders(id),
+      product_name text NOT NULL,quantity integer NOT NULL,unit_price numeric(10,2) NOT NULL);
     GRANT SELECT ON public.tenants,public.locations,public.tenant_settings,public.restaurant_tables,public.orders TO xmartmenu_runtime;
+    GRANT SELECT ON public.order_items TO xmartmenu_runtime;
     GRANT UPDATE (is_active) ON public.locations,public.restaurant_tables TO xmartmenu_runtime;
     GRANT UPDATE (status) ON public.orders TO xmartmenu_runtime;`)
   for (const file of ['20261204172100_table_locations.sql', '20261204173000_pos_cash_register.sql', '20261204173100_pos_cash_refunds.sql']) {
@@ -73,6 +95,13 @@ before(async () => {
   assert.equal(await transaction(tableCheckRefundSchemaReady, false), true)
   const surviving = await transaction(sql => readTableCheckBalance(sql, { ...partiallyPaid, checkId: existingCheck.id }), false)
   assert.deepEqual([surviving?.paidMinor, surviving?.dueMinor], [500, 735])
+  assert.equal(await transaction(checkItemSplitReady, false), false)
+  const itemSplit = await readFile(new URL('../../docs/owned-schema/20261204180000_pos_check_item_split.sql', import.meta.url), 'utf8')
+  await database.query(itemSplit)
+  await database.query(itemSplit)
+  assert.equal(await transaction(checkItemSplitReady, false), true)
+  const existingSplit = await transaction(sql => readCheckItemSplit(sql, { ...partiallyPaid, checkId: existingCheck.id }), false)
+  assert.deepEqual(existingSplit, { enabled: false, reason: 'unallocated', lines: [] })
 })
 after(() => database.end())
 
@@ -104,14 +133,128 @@ async function round(sql: OrderQuery, context: TableCheckContext, checkId: strin
   return id
 }
 
-async function receipt(sql: OrderQuery, context: TableCheckContext, checkId: string, drawerId: string, amount: number) {
+async function receipt(sql: OrderQuery, context: TableCheckContext, checkId: string, drawerId: string, amount: number, itemUnits?: CheckItemUnit[]) {
   const id = randomUUID()
   await sql(`INSERT INTO public.pos_cash_entries (id,drawer_id,tenant_id,location_id,kind,actor_id,table_check_id,amount_minor,
       received_minor,change_minor,idempotency_key,request_fingerprint,response)
-    VALUES($1,$2,$3,$4,'check_collect',$5,$6,$7,$7,0,$8,repeat('a',64),'{}')`,
-  [id, drawerId, context.tenantId, context.locationId, context.actorId, checkId, amount, id])
+    VALUES($1,$2,$3,$4,'check_collect',$5,$6,$7,$7,0,$8,repeat('a',64),$9::jsonb)`,
+  [id, drawerId, context.tenantId, context.locationId, context.actorId, checkId, amount, id,
+    JSON.stringify(itemUnits ? { entry: { itemUnits } } : {})])
   return id
 }
+
+async function orderItem(orderId: string, name: string, quantity: number, price: string) {
+  const itemId = randomUUID()
+  await query('INSERT INTO public.order_items VALUES($1,$2,$3,$4,$5)', [itemId, orderId, name, quantity, price])
+  return itemId
+}
+
+test('item quotes apportion each order total exactly, including weighted rounding and zero-price units', async () => {
+  const context = await restaurant()
+  const tableId = await table(context)
+  const { id: checkId } = await transaction(sql => openTableCheck(sql, context, tableId, 'split-unit-math'))
+  const scope = { ...context, checkId }
+  const orderId = await round(query, context, checkId, tableId, '12.34')
+  const main = await orderItem(orderId, 'Rice and beans', 2, '4.00')
+  const side = await orderItem(orderId, 'Fries', 1, '2.00')
+  const complimentary = await round(query, context, checkId, tableId, '0.05')
+  const zero = await orderItem(complimentary, 'Water', 2, '0.00')
+  const coffee = await round(query, context, checkId, tableId, '0.01')
+  const discounted = await orderItem(coffee, 'Coffee', 2, '1.00')
+  const cancelled = await round(query, context, checkId, tableId, '100.00', 'USD', 'cancelled')
+  await orderItem(cancelled, 'Cancelled', 1, '100.00')
+
+  const split = await transaction(sql => readCheckItemSplit(sql, scope), false)
+  assert.equal(split.enabled, true)
+  assert.deepEqual(Object.fromEntries(split.lines.map(line => [line.itemId, line.units.map(unit => unit.amountMinor)])), {
+    [main]: [494, 493], [side]: [247], [zero]: [3, 2], [discounted]: [1, 0],
+  })
+  assert.equal(split.lines.flatMap(line => line.units).reduce((sum, unit) => sum + unit.amountMinor, 0), 1240)
+  const quote = await transaction(sql => quoteCheckItemSplit(sql, scope, [{ itemId: main.toUpperCase(), unit: 1 }, { itemId: zero, unit: 2 }]))
+  assert.equal(quote.totalMinor, 496)
+  await assert.rejects(transaction(sql => quoteCheckItemSplit(sql, scope, [{ itemId: main, unit: 3 }])), /unit is unavailable/)
+  await assert.rejects(transaction(sql => quoteCheckItemSplit(sql, scope, [{ itemId: discounted, unit: 2 }])), /have no amount due/)
+  assert.deepEqual(await transaction(sql => readCheckItemSplit(sql, { ...scope, tenantId: randomUUID() }), false),
+    { enabled: false, reason: 'capacity', lines: [] })
+})
+
+test('item allocations reconcile at commit and refunds release the matching cash and units', async () => {
+  const context = await restaurant()
+  const tableId = await table(context)
+  const { id: checkId } = await transaction(sql => openTableCheck(sql, context, tableId, 'split-unit-refund'))
+  const scope = { ...context, checkId }
+  const drawerId = await drawer(context)
+  const orderId = await round(query, context, checkId, tableId, '3.00')
+  const itemId = await orderItem(orderId, 'Tacos', 3, '1.00')
+  const first = [{ itemId, unit: 1, amountMinor: 100 }]
+  await assert.rejects(rawWrite(sql => receipt(sql, context, checkId, drawerId, 100, first)),
+    /allocations must match the cash receipt/)
+  const forged = [{ ...first[0], amountMinor: 90 }]
+  await assert.rejects(rawWrite(async sql => {
+    const entry = await receipt(sql, context, checkId, drawerId, 90, forged)
+    return recordCheckItemSplit(sql, scope, entry, forged)
+  }), /unavailable or incorrectly priced unit/)
+
+  const itemReceipt = await transaction(async sql => {
+    const entry = await receipt(sql, context, checkId, drawerId, 100, first)
+    await recordCheckItemSplit(sql, scope, entry, first)
+    return entry
+  })
+  await assert.rejects(transaction(sql => quoteCheckItemSplit(sql, scope, first)), /unit is already paid/)
+  await assert.rejects(refundReceipt(query, context, checkId, drawerId, itemReceipt, 99), /full receipt amount/)
+  const ordinary = await receipt(query, context, checkId, drawerId, 50)
+  await assert.rejects(transaction(sql => quoteCheckItemSplit(sql, scope, [{ itemId, unit: 2 }])), /unallocated cash payments/)
+  await refundReceipt(query, context, checkId, drawerId, ordinary, 20)
+  assert.equal((await transaction(sql => readCheckItemSplit(sql, scope), false)).reason, 'unallocated')
+  await refundReceipt(query, context, checkId, drawerId, ordinary, 30)
+  assert.deepEqual((await transaction(sql => readCheckItemSplit(sql, scope), false)).lines[0]?.units.map(unit => unit.paid), [true, false, false])
+  await refundReceipt(query, context, checkId, drawerId, itemReceipt, 100)
+  assert.deepEqual((await transaction(sql => readCheckItemSplit(sql, scope), false)).lines[0]?.units.map(unit => unit.paid), [false, false, false])
+  assert.deepEqual(await transaction(sql => readCheckItemReceipt(sql, scope, itemReceipt), false),
+    [{ itemId, name: 'Tacos', quantity: 1, amountMinor: 100 }])
+  assert.deepEqual(await transaction(sql => readCheckItemReceipt(sql, { ...scope, locationId: randomUUID() }, itemReceipt), false), [])
+  assert.equal(await transaction(async sql => {
+    const entry = await receipt(sql, context, checkId, drawerId, 100, first)
+    await recordCheckItemSplit(sql, scope, entry, first)
+    return (await readTableCheckBalance(sql, scope))?.dueMinor
+  }), 200)
+  const historical = await query('SELECT count(*)::integer AS entries FROM public.pos_cash_check_item_allocations WHERE order_item_id=$1', [itemId])
+  assert.equal(historical.rows[0]?.entries, 2)
+  await assert.rejects(query('DELETE FROM public.pos_cash_check_item_allocations WHERE order_item_id=$1', [itemId]), /append-only/)
+})
+
+test('SQL permits only one concurrent collection of a unit and leaves the other unit available', async () => {
+  const context = await restaurant()
+  const tableId = await table(context)
+  const { id: checkId } = await transaction(sql => openTableCheck(sql, context, tableId, 'split-unit-concurrent'))
+  const scope = { ...context, checkId }
+  const drawerId = await drawer(context)
+  const orderId = await round(query, context, checkId, tableId, '2.00')
+  const itemId = await orderItem(orderId, 'Coffee', 2, '1.00')
+  const units = [{ itemId, unit: 1, amountMinor: 100 }]
+  const collect = () => rawWrite(async sql => {
+    const entry = await receipt(sql, context, checkId, drawerId, 100, units)
+    await recordCheckItemSplit(sql, scope, entry, units)
+    return entry
+  })
+  const results = await Promise.allSettled([collect(), collect()])
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
+  const failure = results.find(result => result.status === 'rejected')
+  assert.match(String(failure?.reason), /unavailable or incorrectly priced unit/)
+  assert.deepEqual((await transaction(sql => readCheckItemSplit(sql, scope), false)).lines[0]?.units.map(unit => unit.paid), [true, false])
+  assert.equal((await transaction(sql => readTableCheckBalance(sql, scope), false))?.dueMinor, 100)
+})
+
+test('item splitting capacity leaves the check balance available', async () => {
+  const context = await restaurant()
+  const tableId = await table(context)
+  const { id: checkId } = await transaction(sql => openTableCheck(sql, context, tableId, 'split-unit-capacity'))
+  const scope = { ...context, checkId }
+  const orderId = await round(query, context, checkId, tableId, '5.00')
+  await orderItem(orderId, 'Unlimited refills', 501, '1.00')
+  assert.deepEqual(await transaction(sql => readCheckItemSplit(sql, scope), false), { enabled: false, reason: 'capacity', lines: [] })
+  assert.equal((await transaction(sql => readTableCheckBalance(sql, scope), false))?.dueMinor, 500)
+})
 
 async function refundReceipt(sql: OrderQuery, context: TableCheckContext, checkId: string, drawerId: string, receiptId: string,
   amount: number, reason = 'Corrected payment') {

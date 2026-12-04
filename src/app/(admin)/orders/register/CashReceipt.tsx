@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import type { CheckItemReceiptLine } from '@/lib/orders/check-item-split'
 import { formatRegisterAmount, REGISTER_COPY, type RegisterLocale } from './register-copy'
 
 export type Receipt = ({ orderId: string; tableCheckId?: never } | { orderId?: never; tableCheckId: string }) & {
@@ -11,6 +12,7 @@ export type Receipt = ({ orderId: string; tableCheckId?: never } | { orderId?: n
   changeMinor: number
   currency: string
   createdAt?: string
+  itemLines?: CheckItemReceiptLine[]
 }
 
 export function cashReceiptReference(receipt: Receipt, locale: RegisterLocale) {
@@ -49,6 +51,15 @@ export function CashReceipt({ receipt, locale, restaurantName, locationName }: R
       <p>{copy.receiptNumber} #{receipt.entryId}</p>
       {date && <p><time dateTime={receipt.createdAt}>{date.toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}</time></p>}
       <hr />
+      {receipt.itemLines && <>
+        <h2>{copy.receiptItems}</h2>
+        <dl>
+          {receipt.itemLines.map(({ itemId, name, quantity, amountMinor }) => (
+            <div key={itemId}><dt>{quantity} × {name}</dt><dd>{formatRegisterAmount(amountMinor, receipt.currency, locale)}</dd></div>
+          ))}
+        </dl>
+        <hr />
+      </>}
       <dl>
         {cashReceiptAmounts(receipt, locale).map(({ label, amount }) => (
           <div key={label}><dt>{label}</dt><dd>{amount}</dd></div>
@@ -67,6 +78,7 @@ export const CASH_RECEIPT_PRINT_CSS = `
   .cash-receipt-portal { display: block !important }
   .cash-receipt-paper { width: 100%; max-width: 72mm; box-sizing: border-box; color: #000; background: #fff; font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere }
   .cash-receipt-paper h1 { margin: 2mm 0 0; font-size: 15px; text-align: center }
+  .cash-receipt-paper h2 { margin: 0 0 1mm; font-size: 12px }
   .cash-receipt-paper p { margin: 0 0 1mm }
   .cash-receipt-paper hr { border: 0; border-top: 1px dashed #000; margin: 2mm 0 }
   .cash-receipt-paper dl { margin: 0 }

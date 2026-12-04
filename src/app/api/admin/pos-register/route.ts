@@ -4,18 +4,23 @@ import { OrderDataError } from '@/lib/data/orders'
 import { exportRegisterClose, registerRequest } from '@/lib/data/pos-cash-runtime'
 import { withApi } from '@/lib/observability/with-api'
 import { CASH_MAX_MINOR } from '@/lib/orders/cash-money'
+import { CHECK_ITEM_SELECTION_LIMIT, CHECK_ITEM_UNIT_LIMIT } from '@/lib/orders/check-item-split'
 
 const key = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/)
 const id = z.uuid()
 const money = z.number().int().nonnegative().max(CASH_MAX_MINOR)
 const reason = z.string().trim().min(1).max(240)
 const movement = { key, drawerId: id, amountMinor: money.positive(), reason }
+const itemUnit = z.strictObject({ itemId: id, unit: z.number().int().min(1).max(CHECK_ITEM_UNIT_LIMIT) })
 const operationSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('open'), key, openingMinor: money }),
   z.strictObject({ type: z.literal('cash_in'), ...movement }),
   z.strictObject({ type: z.literal('cash_out'), ...movement }),
   z.strictObject({ type: z.literal('collect'), key, drawerId: id, orderId: id, receivedMinor: money.positive() }),
-  z.strictObject({ type: z.literal('check_collect'), key, drawerId: id, checkId: id, amountMinor: money.positive(), receivedMinor: money.positive() }),
+  z.strictObject({
+    type: z.literal('check_collect'), key, drawerId: id, checkId: id,
+    amountMinor: money.positive(), receivedMinor: money.positive(), itemUnits: z.array(itemUnit).min(1).max(CHECK_ITEM_SELECTION_LIMIT).optional(),
+  }),
   z.strictObject({ type: z.literal('refund'), ...movement, orderId: id }),
   z.strictObject({ type: z.literal('check_refund'), ...movement, checkId: id, receiptId: id }),
   z.strictObject({ type: z.literal('close'), key, drawerId: id, countedMinor: money, reason: reason.optional() }),

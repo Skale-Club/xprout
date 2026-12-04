@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import RegisterClient, { parseRegisterAmount, splitTableCheck, validateCashRefund } from '@/app/(admin)/orders/register/RegisterClient'
 import { CashReceipt, CASH_RECEIPT_PRINT_CSS } from '@/app/(admin)/orders/register/CashReceipt'
+import { CheckItemPicker, selectedCheckItemTotal } from '@/app/(admin)/orders/register/CheckItemPicker'
 import { formatRegisterAmount, REGISTER_COPY, registerErrorMessage } from '@/app/(admin)/orders/register/register-copy'
+import type { CheckItemSplit } from '@/lib/orders/check-item-split'
 
 describe('cash register amount entry', () => {
   it.each([['0', 0], [' 12.03 ', 1203], ['12,5', 1250], ['.7', 70], ['21.', 2100]] as const)(
@@ -49,6 +51,12 @@ describe('cash refund entry', () => {
     expect(validateCashRefund(725, 'Wrong item', order)).toBeNull()
   })
 
+  it('requires the entire receipt amount for an item payment refund', () => {
+    const itemReceipt = { remainingMinor: 725, fullRefundOnly: true }
+    expect(validateCashRefund(724, 'Wrong item', itemReceipt, 'pt-BR')).toContain('estorno integral')
+    expect(validateCashRefund(725, 'Wrong item', itemReceipt, 'pt-BR')).toBeNull()
+  })
+
   it('rejects an amount above the remaining cash or a zero amount', () => {
     expect(validateCashRefund(726, 'Wrong item', order)).toMatch(/exceeds/)
     expect(validateCashRefund(0, 'Wrong item', order)).toMatch(/greater than zero/)
@@ -57,6 +65,36 @@ describe('cash refund entry', () => {
   it('requires a currently refundable order and a nonblank reason', () => {
     expect(validateCashRefund(725, 'Wrong item')).toMatch(/choose a refundable/i)
     expect(validateCashRefund(725, '   ', order)).toMatch(/enter a reason/i)
+  })
+})
+
+describe('table check item selection', () => {
+  const split: CheckItemSplit = {
+    enabled: true, lines: [
+      { itemId: 'pastel', name: 'Pastel', units: [{ unit: 1, amountMinor: 723, paid: true }, { unit: 2, amountMinor: 724, paid: false }] },
+      { itemId: 'juice', name: 'Suco de laranja', units: [{ unit: 1, amountMinor: 510, paid: false }] },
+    ],
+  }
+
+  const selected = [{ itemId: 'pastel', unit: 2, amountMinor: 724 }, { itemId: 'juice', unit: 1, amountMinor: 510 }]
+
+  it('sums the selected units and rejects selections that changed in a newer snapshot', () => {
+    expect(selectedCheckItemTotal(split, selected)).toBe(1234)
+    expect(selectedCheckItemTotal(split, [{ ...selected[0], unit: 1, amountMinor: 723 }])).toBeNull()
+    expect(selectedCheckItemTotal(split, [{ ...selected[0], amountMinor: 723 }])).toBeNull()
+    expect(selectedCheckItemTotal({ ...split, enabled: false }, selected)).toBeNull()
+  })
+
+  it('renders the available units as checkboxes, and shows paid units and amount in Brazilian Portuguese', () => {
+    const markup = renderToStaticMarkup(createElement(CheckItemPicker, {
+      split, selected, total: selectedCheckItemTotal(split, selected),
+      format: amount => formatRegisterAmount(amount, 'BRL', 'pt-BR'), onChange: () => {}, locale: 'pt-BR',
+    }))
+    expect(markup).toContain('Pastel · unidade 1 · Pago')
+    expect(markup).toContain('Pastel · unidade 2')
+    expect(markup.match(/type="checkbox"/g)).toHaveLength(2)
+    expect(markup).toContain('12,34')
+    expect(registerErrorMessage({ error: 'This table check item unit is already paid' }, '', 'pt-BR')).toContain('já foi paga')
   })
 })
 
@@ -121,10 +159,13 @@ describe('Brazilian cash register and paper receipt', () => {
 
   it('references a table check receipt and its partial amount in Portuguese', () => {
     const markup = renderToStaticMarkup(createElement(CashReceipt, {
-      receipt: { entryId: 'table-receipt-23', tableCheckId: 'decaf123-table', appliedMinor: 1500, receivedMinor: 2000, changeMinor: 500, currency: 'BRL' },
+      receipt: { entryId: 'table-receipt-23', tableCheckId: 'decaf123-table', appliedMinor: 1500, receivedMinor: 2000, changeMinor: 500, currency: 'BRL',
+        itemLines: [{ itemId: 'item-abc', name: 'Porção de mandioca', quantity: 2, amountMinor: 1500 }] },
       locale: 'pt-BR',
     }))
     expect(markup).toContain('Conta da mesa #DECAF123')
+    expect(markup).toContain('Itens pagos')
+    expect(markup).toContain('2 × Porção de mandioca')
     expect(markup).toContain('15,00')
     expect(markup).toContain('5,00')
   })

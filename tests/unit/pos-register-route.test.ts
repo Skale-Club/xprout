@@ -58,6 +58,24 @@ describe('cash register route', () => {
     expect(registerRequest).toHaveBeenCalledTimes(2)
   })
 
+  it('accepts only bounded item-unit identifiers for itemized table collections', async () => {
+    const checkId = '44d99a48-cffc-4cea-95e4-fd884a350269'
+    const payment = { type: 'check_collect', key: 'table-items-1', drawerId: drawer, checkId, amountMinor: 400, receivedMinor: 1000 }
+    const unit = { itemId: 'e114331a-00d6-48f7-8edb-aead59e267d3', unit: 2 }
+    const post = (itemUnits: unknown) => POST(new Request(url, {
+      method: 'POST', body: JSON.stringify({ ...payment, itemUnits }), headers: { 'Content-Type': 'application/json' },
+    }), undefined)
+
+    expect((await post([unit])).status).toBe(200)
+    expect(registerRequest).toHaveBeenLastCalledWith(location, { ...payment, itemUnits: [unit] }, order)
+    expect((await post([])).status).toBe(400)
+    expect((await post([{ ...unit, unit: 0 }])).status).toBe(400)
+    expect((await post([{ ...unit, unit: 501 }])).status).toBe(400)
+    expect((await post([{ ...unit, amountMinor: 1 }])).status).toBe(400)
+    expect((await post(Array.from({ length: 101 }, () => unit))).status).toBe(400)
+    expect(registerRequest).toHaveBeenCalledTimes(1)
+  })
+
   it('requires an original payment receipt, table check, amount and reason for table refunds', async () => {
     const checkId = '44d99a48-cffc-4cea-95e4-fd884a350269'
     const receiptId = 'e114331a-00d6-48f7-8edb-aead59e267d3'

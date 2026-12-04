@@ -18,7 +18,9 @@ For the development rehearsal, apply `20261204175000_pos_table_checks.sql`, `202
 
 Open a check from the waiter screen and share its guest QR for the current party. Place guest and waiter rounds, then compare the table balance in both flows. Receive part of the balance at the register, using an exact amount or the equal split between people who still owe. A manager can reverse all or part of a cash receipt while the check is open. The register records the withdrawal against the original receipt and restores the same amount to the balance due. Transfer to another available table in the same location. The kitchen uses the destination for handoff and retains the original table on the ticket. New orders require the rotated guest invite. A repeated submission under the former invite can only recover its original accepted round. Collect the rest and close the check. On a new seating, the old invite cannot add a round. Exercise the same sequence for USD and BRL.
 
-Item-by-item allocation, combining separate checks, adjustments after a check closes, electronic tender and full offline operation remain rollout work. Regular cash order refunds continue through the existing single-order procedure.
+For cash splits by item, apply `20261204180000_pos_check_item_split.sql` after the shared check and cash refund migrations. Select units from the open check in the register. Their amounts come from the recorded total of each round, apportioned by recorded unit price so the sum includes that round's discounts and charges. The register shows which units have been paid and records the selected units on the original receipt. A manager can reverse that entire receipt while the check is open, returning its units to the available list. If a payment by amount leaves some cash unassigned, settle the remaining balance by amount or refund the unassigned payment before returning to item splits.
+
+Combining separate checks, adjustments after a check closes, electronic tender and full offline operation remain rollout work. Regular cash order refunds continue through the existing single-order procedure.
 
 ## United States and Brazil
 

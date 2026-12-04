@@ -1,7 +1,7 @@
 // Fresh disposable loopback PostgreSQL only. No credentials or app environment are loaded.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import pg from 'pg'
 import { mutateCashRegister, readCashRegister, type CashRegisterContext, type CashRegisterOperation } from '../../src/lib/data/pos-cash-register'
@@ -260,6 +260,9 @@ test('table check cash collections leave rounds untouched and preserve partial b
   await assert.rejects(apply(staff, { ...payment, receivedMinor: 450 }), { status: 409 })
   await assert.rejects(apply(staff, { ...payment, amountMinor: 2000, receivedMinor: 2000 }), { status: 409 })
   await assert.rejects(apply(staff, { ...payment, checkId: randomUUID() }), { status: 404 })
+  await assert.rejects(apply(staff, { ...payment, itemUnits: [{ itemId: randomUUID(), unit: 1 }] }), { status: 503 })
+  assert.equal((await read(manager))?.expectedMinor, 100)
+  assert.equal((await readCheck())?.dueMinor, 1635)
 
   const first = await apply(staff, payment)
   assert.equal(first.drawer.expectedMinor, 600)
@@ -268,6 +271,10 @@ test('table check cash collections leave rounds untouched and preserve partial b
   assert.equal(first.entry.amountMinor, 500)
   assert.equal(first.entry.changeMinor, 200)
   assert.equal(first.entry.remainingMinor, 1135)
+  assert.equal(Object.hasOwn(first.entry, 'itemUnits'), false)
+  const legacyFingerprint = createHash('sha256').update(JSON.stringify([staff.actorId, 'check_collect', drawer.id, check.id, 500, 700])).digest('hex')
+  const storedFingerprint = (await database.query('SELECT request_fingerprint FROM public.pos_cash_entries WHERE id=$1', [first.entry.id])).rows[0].request_fingerprint
+  assert.equal(storedFingerprint, legacyFingerprint)
   assert.equal((await readCheck())?.dueMinor, 1135)
   await assert.rejects(apply(staff, { ...payment, amountMinor: 501 }), { status: 409 })
 
