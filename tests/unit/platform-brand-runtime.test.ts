@@ -21,7 +21,8 @@ describe('approved platform identity preserves explicit configuration', () => {
       const markup = renderToStaticMarkup(createElement(IdentityPilot, { config, continueToApp: true, existingAccountLink }))
       expect(markup).toContain(PLATFORM_BRAND_ASSETS.horizontalIvory)
       expect(markup).toContain('alt="Xprout"')
-      expect(markup).toContain(existingAccountLink ? 'Link your existing account' : 'Sign in with your phone')
+      const heading = existingAccountLink ? 'Link your existing account' : 'Sign in'
+      expect(markup).toMatch(new RegExp(`<h1[^>]*>${heading}</h1>`))
     }
     const tenant = renderToStaticMarkup(createElement(IdentityPilot, {
       config, continueToApp: true, existingAccountLink: true, embedded: true, customerFlow: true,
