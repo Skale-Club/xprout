@@ -4,7 +4,6 @@ import LegacyLogin from './LegacyLogin'
 import { guestBrandFor } from '@/lib/auth/guest-brand'
 import { requestSite } from '@/lib/site/request-runtime'
 import { identityRuntimeConfig } from '@/lib/auth/identity-runtime-config'
-import { readPlayReviewAuthConfig } from '@/lib/auth/play-review-config'
 import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { isPlayMode } from '@/lib/google-play/request-context'
@@ -29,5 +28,5 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const brand = embedded && params.flow === 'customer' ? await guestBrandFor(params.tenant, params.lang) : null
   return <IdentityEntry continueToApp existingAccountLink={params.action === 'existing-account-link'}
     next={typeof params.from === 'string' ? params.from : '/'} customerFlow={params.flow === 'customer'}
-    embedded={embedded} brand={brand} playReviewAvailable={!embedded && params.flow !== 'customer' && Boolean(readPlayReviewAuthConfig())} />
+    embedded={embedded} brand={brand} />
 }

@@ -9,7 +9,7 @@ import type { GuestBrand } from '@/lib/auth/guest-brand'
 import { requestSite } from '@/lib/site/request-runtime'
 import { isPlayMode } from '@/lib/google-play/request-context'
 
-export default async function IdentityEntry(props: { continueToApp?: boolean; existingAccountLink?: boolean; next?: string; customerFlow?: boolean; linkCurrentAccount?: boolean; staffAccess?: { kind:'invite'|'recovery';code:string }; embedded?: boolean; brand?: GuestBrand | null; playReviewAvailable?: boolean }) {
+export default async function IdentityEntry(props: { continueToApp?: boolean; existingAccountLink?: boolean; next?: string; customerFlow?: boolean; linkCurrentAccount?: boolean; staffAccess?: { kind:'invite'|'recovery';code:string }; embedded?: boolean; brand?: GuestBrand | null }) {
   const locale = await getPublicLocale()
   const t = (source: string) => translatePublic(locale, source)
   if (process.env.GOOGLE_AUTH_ENABLED !== 'true') notFound()

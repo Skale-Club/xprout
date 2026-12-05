@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest, NextResponse } from 'next/server'
-import { PLAY_COOKIE, isPlayRequest, playPageRedirect } from '@/lib/google-play/app-context'
+import { PLAY_COOKIE, isPlayRequest } from '@/lib/google-play/app-context'
 import { planAiAccess, withoutBillableAi } from '@/lib/ai/billing-rules'
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), site: vi.fn() }))
@@ -52,11 +52,38 @@ describe('Android commerce context', () => {
 
   it.each(['/pricing', '/', '/3d-gallery', '/blog', '/demo', '/settings/subscription', '/auth/register', '/onboarding'])('redirects direct Android navigation to %s', async (path) => {
     const result = await middleware(when(path, active))
-    expect(result.headers.get('location')).toBe('https://xprout.app' + playPageRedirect(path))
+    const destination = path === '/auth/register' || path === '/onboarding' ? '/auth/login' : '/dashboard'
+    expect(result.headers.get('location')).toBe('https://xprout.app' + destination)
     expect(mocks.session).not.toHaveBeenCalled()
   })
 
-  it.each(['/pricing', '/settings/subscription', '/auth/register'])('preserves ordinary web navigation to %s', async (path) => {
+  const addressBar = { ...active, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' }
+
+  it('opens the homepage from the browser address bar despite a leftover Android cookie', async () => {
+    mocks.site.mockResolvedValueOnce({
+      brand: { id: '00000000-0000-4000-8000-000000000001' },
+      tenant: null,
+      indexable: true,
+      pathname: '/',
+      privatePage: false,
+    })
+    const result = await middleware(when('/', addressBar))
+    expect(result.headers.get('location')).toBeNull()
+    expect(result.headers.get('cache-control')).toBe('private, no-store')
+    expect(result.headers.get('set-cookie')).toBeNull()
+    expect(mocks.session).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['/?source=twa', addressBar],
+    ['/', { ...addressBar, referer: 'android-app://com.xprout.app' }],
+  ] as const)('still sends explicit Android launches of %s to the dashboard', async (path, headers) => {
+    const result = await middleware(when(path, headers))
+    expect(result.headers.get('location')).toBe('https://xprout.app/dashboard')
+    expect(mocks.session).not.toHaveBeenCalled()
+  })
+
+  it.each(['/', '/pricing', '/settings/subscription', '/auth/register'])('preserves ordinary web navigation to %s', async (path) => {
     const result = await middleware(when(path))
     expect(result.headers.get('location')).toBeNull()
     expect(result.headers.get('set-cookie')).toBeNull()

@@ -93,7 +93,7 @@ export async function middleware(request: NextRequest) {
   let response: NextResponse
   try {
     const playDestination = playMode && ['GET', 'HEAD'].includes(request.method)
-      ? playPageRedirect(request.nextUrl.pathname) : null
+      ? playPageRedirect(request) : null
     if (playDestination) {
       response = NextResponse.redirect(new URL(playDestination, PLAY_ORIGIN))
     } else if (request.nextUrl.pathname.startsWith('/brand-site/')) {

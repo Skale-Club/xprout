@@ -31,12 +31,25 @@ export function isPlayOrigin(request: Pick<Request, 'url' | 'headers'>): boolean
 export function isPlayRequest(request: Pick<Request, 'url' | 'headers'>): boolean {
   if (!isPlayOrigin(request)) return false
   const url = new URL(request.url)
-  return hasPlayCookie(request.headers.get('cookie')) ||
-    url.searchParams.getAll('source').includes('twa') || isPlayReferrer(request.headers.get('referer'))
+  return hasPlayCookie(request.headers.get('cookie')) || hasPlayEntrySignal(url, request.headers)
 }
 
-export function playPageRedirect(path: string): '/dashboard' | '/auth/login' | null {
-  if (path === '/' || /^\/(?:pricing|blog|3d-gallery|demo|settings\/subscription)(?:\/|$)/.test(path)) return '/dashboard'
+function hasPlayEntrySignal(url: URL, headers: Headers): boolean {
+  return url.searchParams.getAll('source').includes('twa') || isPlayReferrer(headers.get('referer'))
+}
+
+export function playPageRedirect(request: Pick<Request, 'url' | 'headers'>): '/dashboard' | '/auth/login' | null {
+  const url = new URL(request.url)
+  const path = url.pathname
+  if (path === '/') {
+    // Chrome can share the Play cookie with regular browser tabs. An address-bar
+    // navigation still opens the website unless the Android launcher marked it.
+    const directBrowserNavigation = request.headers.get('sec-fetch-site') === 'none'
+      && request.headers.get('sec-fetch-mode') === 'navigate'
+      && request.headers.get('sec-fetch-dest') === 'document'
+    return directBrowserNavigation && !hasPlayEntrySignal(url, request.headers) ? null : '/dashboard'
+  }
+  if (/^\/(?:pricing|blog|3d-gallery|demo|settings\/subscription)(?:\/|$)/.test(path)) return '/dashboard'
   if (/^\/(?:auth\/register|onboarding)(?:\/|$)/.test(path)) return '/auth/login'
   return null
 }

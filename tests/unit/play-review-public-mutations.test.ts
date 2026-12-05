@@ -133,15 +133,28 @@ it('passes the validated reviewer tenant to the locked waiter lookup and denies 
   expect(state.source).not.toHaveBeenCalled()
 })
 
-it('suppresses Android signup prompts while keeping browser signup and Play reviewer links available', () => {
+it('suppresses Android signup prompts while keeping browser signup available', () => {
   const browserLogin = renderToStaticMarkup(createElement(LegacyLogin))
   const androidLogin = renderToStaticMarkup(createElement(LegacyLogin, { playMode: true }))
   expect(browserLogin).toContain('/auth/register')
   expect(androidLogin).not.toContain('/auth/register')
   const config = { apiKey: 'public-fixture-key', projectId: 'skaleclub', authDomain: 'skaleclub.firebaseapp.com' }
   const render = (playMode: boolean, embedded: boolean) => renderToStaticMarkup(createElement(IdentityPilot,
-    { config, playMode, embedded, continueToApp: true, playReviewAvailable: true }))
+    { config, playMode, embedded, continueToApp: true }))
   expect(render(false, true)).toContain('Sign in or create your account.')
   expect(render(true, true)).not.toContain('Sign in or create your account.')
-  expect(render(true, false)).toContain('/auth/play-review')
+})
+
+it.each([false, true])('shows a concise standalone sign-in in Play mode %s', (playMode) => {
+  const config = { apiKey: 'public-fixture-key', projectId: 'skaleclub', authDomain: 'skaleclub.firebaseapp.com' }
+  const login = renderToStaticMarkup(createElement(IdentityPilot, { config, playMode, continueToApp: true }))
+
+  expect(login).toMatch(/<h1[^>]*>Sign in<\/h1>/)
+  expect(login).toContain('Send verification code')
+  expect(login).toContain('Continue with Google')
+  expect(login).toContain('Terms of Service')
+  expect(login).not.toContain('Verify your number by SMS')
+  expect(login).not.toContain('Have an account with e-mail and password?')
+  expect(login).not.toContain('/auth/play-review')
+  expect(login).not.toContain('contact support for reviewed recovery')
 })
