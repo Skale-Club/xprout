@@ -25,7 +25,7 @@ const result = <T>(data: T) => ({ data, error: null })
 const repository = {
   tenantSettings: vi.fn(), capabilities: vi.fn(), stripeEnabled: vi.fn(), products: vi.fn(), optionGroups: vi.fn(),
   ingredients: vi.fn(), deliveryZones: vi.fn(), create: vi.fn(), list: vi.fn(), move: vi.fn(), recordAnalytics: vi.fn(), taxPromo: vi.fn(), deliveryRules: vi.fn(), checkoutFields: vi.fn(), contactReady: vi.fn(), recordContact: vi.fn(), recordTaxPromo: vi.fn(), scheduling: vi.fn(), recordScheduledFor: vi.fn(),
-  table: vi.fn(), location: vi.fn(), lockSharedCheck: vi.fn(), attachSharedCheck: vi.fn(), attachTerminalAttempt: vi.fn(), staffNeedsSharedCheck: vi.fn(),
+  table: vi.fn(), location: vi.fn(), lockSharedCheck: vi.fn(), attachSharedCheck: vi.fn(), attachTerminalAttempt: vi.fn(), attachPixAttempt: vi.fn(), staffNeedsSharedCheck: vi.fn(),
 }
 const input = { tenant_id: tenantId, customer_name: 'Guest', customer_phone: '5550100200', items: [{ product_id: productId, quantity: 2, unit_price: 0.01, product_name: 'Forged label' }] }
 const request = (body: unknown, path = '/api/orders', method = 'POST') => new Request(`http://localhost${path}`, { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json','Idempotency-Key': 'offline-checkout-key' } })
@@ -58,6 +58,48 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
 
 describe('owned orders route source selection', () => {
+  describe('staff Pix counter sale', () => {
+    const locationId = randomUUID()
+    const pixInput = { ...input, order_type: 'pickup', location_id: locationId, counter_pix: true }
+
+    beforeEach(() => {
+      vi.stubEnv('OWNED_AUTH_ENABLED', 'true')
+      vi.stubEnv('POS_CASH_PILOTS', `${tenantId}:${locationId}`)
+      vi.stubEnv('POS_PIX_SANDBOX_PORT', '4511')
+      vi.stubEnv('POS_PIX_SANDBOX_PILOTS', `${tenantId}:${locationId}`)
+      mocks.effective.mockResolvedValue({ tenantId, role: 'store-staff' })
+      repository.tenantSettings.mockResolvedValue(result({ id: tenantId, tenant_settings: { ...settings, country: 'BR', currency: 'BRL' } }))
+      repository.location.mockResolvedValue(result({ id: locationId }))
+      repository.capabilities.mockResolvedValue({ ...caps, pickup: true })
+      repository.create.mockResolvedValue(result({ id, status: 'awaiting_payment', total: 25, order_type: 'pickup', replayed: false }))
+    })
+
+    it('reserves the catalog-priced BRL order in the same transaction and avoids guest payment creation', async () => {
+      const response = await POST(pixInput)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ id, status: 'awaiting_payment', total: 25, counter_pix: true, requires_payment: false })
+      expect(repository.create.mock.calls[0][0]).toMatchObject({ customer_id: null, status: 'awaiting_payment', currency: 'BRL', total: 25 })
+      expect(repository.attachPixAttempt).toHaveBeenCalledWith(id, locationId, false)
+      expect(mocks.transaction).toHaveBeenCalledTimes(1)
+      expect(repository.stripeEnabled).not.toHaveBeenCalled()
+    })
+
+    it('rejects guests, multiple tenders and countries outside the Pix pilot', async () => {
+      expect((await POST({ ...pixInput, counter_terminal: true })).status).toBe(400)
+      mocks.effective.mockResolvedValueOnce(null)
+      expect((await POST(pixInput)).status).toBe(403)
+      repository.tenantSettings.mockResolvedValueOnce(result({ id: tenantId, tenant_settings: { ...settings, country: 'US', currency: 'BRL' } }))
+      expect((await POST(pixInput)).status).toBe(403)
+      expect(repository.create).not.toHaveBeenCalled()
+    })
+
+    it('reuses the original Pix reservation on an exact order replay', async () => {
+      repository.create.mockResolvedValue(result({ id, status: 'paid', total: 25, order_type: 'pickup', replayed: true }))
+      expect((await POST(pixInput)).status).toBe(200)
+      expect(repository.attachPixAttempt).toHaveBeenCalledWith(id, locationId, true)
+    })
+  })
+
   describe('staff Terminal counter sale', () => {
     const locationId = randomUUID()
     const terminalInput = { ...input, order_type: 'pickup', location_id: locationId, counter_terminal: true }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { COUNTER_TENDER_COLUMNS } from '../orders/counter-tender'
 import { CASH_MAX_MINOR, cashCurrencyDigits } from '../orders/cash-money'
 import type { CheckItemSelection, CheckItemUnit } from '../orders/check-item-split'
 import { OrderDataError, orderPaymentEvidenceColumns, type OrderQuery } from './orders'
@@ -156,16 +157,16 @@ async function orderCollection(query: OrderQuery, scope: string[], orderId: stri
   const evidence = await orderPaymentEvidenceColumns(query)
   const stripeConfirmation = evidence.includes('payment_confirmed_at') ? 'o.payment_confirmed_at' : 'NULL'
   const tableCheck = evidence.includes('pos_table_check_id') ? 'o.pos_table_check_id' : 'NULL'
-  const terminalReserved = evidence.includes('pos_terminal_reserved') ? 'o.pos_terminal_reserved' : 'false'
+  const reserved = COUNTER_TENDER_COLUMNS.filter(column => evidence.includes(column)).map(column => `o.${column}`).join(' OR ')
   const found = await query(`SELECT o.status,o.currency,o.total::text,o.payment_intent_id,
       o.cash_collection_id,${stripeConfirmation} AS payment_confirmed_at,${tableCheck} AS pos_table_check_id,
-      ${terminalReserved} AS pos_terminal_reserved
+      (${reserved || 'false'}) AS reserved_counter_tender
     FROM public.orders o WHERE o.tenant_id=$1 AND o.location_id=$2 AND o.id=$3 FOR UPDATE`, [...scope, orderId])
   const order = found.rows[0]
   if (!order) throw new OrderDataError(404, 'Order not found at this location')
   if (!CASH_COLLECTIBLE_STATUSES.some(status => status === order.status) || order.payment_intent_id !== null
     || order.payment_confirmed_at !== null || order.cash_collection_id !== null || order.pos_table_check_id !== null
-    || order.pos_terminal_reserved === true) {
+    || order.reserved_counter_tender === true) {
     throw new OrderDataError(409, 'Order is already collected or unavailable for cash collection')
   }
   if (currencyCode(order.currency) !== currency) throw new OrderDataError(409, 'Order currency does not match the cash drawer')

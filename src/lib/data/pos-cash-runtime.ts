@@ -5,6 +5,7 @@ import { isPlayReviewTenantId } from '@/lib/google-play/review-policy'
 import { restaurantPosLocale } from '@/lib/orders/pos-locale'
 import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
 import { registerCloseCsv } from '@/lib/orders/register-csv'
+import { COUNTER_TENDER_COLUMNS } from '@/lib/orders/counter-tender'
 import { readNativeTenantCapabilities } from './tenant-plan'
 import { orderTransaction } from './orders-runtime'
 import { OrderDataError, orderPaymentEvidenceColumns, ordersDataOwned, type OrderQuery } from './orders'
@@ -68,7 +69,7 @@ async function registerSnapshot(query: OrderQuery, context: CashRegisterContext,
   if (!drawer) return { shift: null, lastClose: null, eligible: [], tableChecks: [], refundable: [], recent: [], currency: null }
   const evidence = drawer.state === 'open' ? await orderPaymentEvidenceColumns(query) : []
   const excludeTableRounds = evidence.includes('pos_table_check_id') ? 'AND pos_table_check_id IS NULL' : ''
-  const excludeTerminalOrders = evidence.includes('pos_terminal_reserved') ? 'AND NOT pos_terminal_reserved' : ''
+  const excludeReservedOrders = COUNTER_TENDER_COLUMNS.filter(column => evidence.includes(column)).map(column => `AND NOT ${column}`).join(' ')
   const checksReady = await tableCheckSchemaReady(query)
   const recent = (await query(`SELECT id,kind,amount_minor,reason,created_at${checksReady ? ',table_check_id' : ''} FROM public.pos_cash_entries
     WHERE tenant_id=$1 AND location_id=$2 AND drawer_id=$3 ORDER BY created_at DESC,id DESC LIMIT 25`,
@@ -81,7 +82,7 @@ async function registerSnapshot(query: OrderQuery, context: CashRegisterContext,
     WHERE tenant_id=$1 AND location_id=$2 AND lower(currency)=lower($3)
       AND status=ANY($4::text[])
       AND payment_intent_id IS NULL AND payment_confirmed_at IS NULL AND cash_collection_id IS NULL AND total > 0
-      ${excludeTableRounds} ${excludeTerminalOrders}
+      ${excludeTableRounds} ${excludeReservedOrders}
     ORDER BY (id=$5::uuid) DESC NULLS LAST,created_at DESC,id DESC LIMIT 100`,
     [context.tenantId, context.locationId, drawer.currency, CASH_COLLECTIBLE_STATUSES, focusOrderId ?? null])).rows.flatMap(row => {
     const id = String(row.id)

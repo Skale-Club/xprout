@@ -361,17 +361,22 @@ test('table cash refunds reopen the amount due on the same open check and retain
   assert.deepEqual(await apply(manager, refund), partial)
 })
 
-test('cash collection rejects a Terminal reservation even if the order has a collectible kitchen status', async () => {
-  // Isolate the register guard from the Terminal migration's order-state trigger.
-  await database.query('ALTER TABLE public.orders ADD COLUMN pos_terminal_reserved boolean NOT NULL DEFAULT false')
+test('cash collection rejects both counter reservations even if the order has a collectible kitchen status', async () => {
+  // Isolate the register guard from the owned tender migrations' order-state triggers.
+  await database.query(`ALTER TABLE public.orders
+    ADD COLUMN pos_terminal_reserved boolean NOT NULL DEFAULT false,
+    ADD COLUMN pos_pix_reserved boolean NOT NULL DEFAULT false`)
   const manager = await register()
   const drawer = (await apply(manager, { type: 'open', key: 'open-terminal-guard', openingMinor: 250 })).drawer
   const reserved = await order(manager, { status: 'ready' })
+  const pix = await order(manager, { status: 'ready' })
   const cash = await order(manager, { status: 'ready' })
   await database.query('UPDATE public.orders SET pos_terminal_reserved=true WHERE id=$1', [reserved])
+  await database.query('UPDATE public.orders SET pos_pix_reserved=true WHERE id=$1', [pix])
   const collection = { type: 'collect', key: 'guard-terminal-cash', drawerId: drawer.id, receivedMinor: 1500 } as const
 
   await assert.rejects(apply(manager, { ...collection, orderId: reserved }), { status: 409 })
+  await assert.rejects(apply(manager, { ...collection, orderId: pix }), { status: 409 })
   assert.equal((await read(manager))?.expectedMinor, 250)
   assert.equal((await apply(manager, { ...collection, orderId: cash })).entry.amountMinor, 1235)
 })

@@ -14,6 +14,7 @@ import type { PosLocale } from '@/lib/orders/pos-locale'
 import { customerDisplayName } from '@/lib/orders/checkout-fields'
 import { KDS_WORK_STATUSES } from '@/lib/orders/kds-order-list'
 import { canKitchenMove, isOrderStatus } from '@/lib/orders/status-machine'
+import { hasReservedCounterTender, type CounterTenderReservation } from '@/lib/orders/counter-tender'
 
 /** "Scheduled · Tue 9:00 AM" for an order a guest booked for later, in the restaurant's time zone (the device's when unknown). */
 function scheduledBadge(order: { scheduled_for?: string | null }, timeZone: string | null | undefined): string | null {
@@ -64,14 +65,15 @@ const ADVANCE_LABEL: Record<AdvanceStatus, string> = {
   done: 'Complete',
 }
 
-export function getKitchenOrderActions({ status, order_type, pos_terminal_reserved }: Pick<Order, 'status' | 'order_type' | 'pos_terminal_reserved'>) {
+export function getKitchenOrderActions(order: Pick<Order, 'status' | 'order_type'> & CounterTenderReservation) {
+  const { status, order_type } = order
   const next = status === 'ready' && order_type === 'delivery' ? 'out_for_delivery' : NEXT_STATUS[status]
   if (!next || !canKitchenMove(status, next, order_type)) return null
 
   return {
     next,
     label: status === 'out_for_delivery' ? 'Mark delivered' : ADVANCE_LABEL[next],
-    canCancel: pos_terminal_reserved !== true && canKitchenMove(status, 'cancelled', order_type),
+    canCancel: !hasReservedCounterTender(order) && canKitchenMove(status, 'cancelled', order_type),
   }
 }
 

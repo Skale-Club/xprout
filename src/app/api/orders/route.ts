@@ -31,6 +31,8 @@ import { readLegacyKdsOrders, withOwnedOrders } from '@/lib/data/orders-runtime'
 import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
 import { isUsTerminalMarket, TERMINAL_MAX_MINOR, TERMINAL_MIN_MINOR } from '@/lib/orders/pos-terminal-config'
 import { terminalRegisterReaders } from '@/lib/data/pos-terminal-runtime'
+import { isBrazilPixMarket, PIX_MAX_MINOR, PIX_MIN_MINOR } from '@/lib/orders/pos-pix-config'
+import { pixRegisterPilots } from '@/lib/data/pos-pix-runtime'
 import { paymentsDataOwned } from '@/lib/data/payments'
 import { ownedAuthSelected, OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
@@ -149,6 +151,7 @@ async function handlePOST(request: Request) {
       const { tenant_id, customer_name, customer_phone, items, order_type: rawOrderType, delivery_address: rawDeliveryAddress, delivery_street: rawDeliveryStreet, delivery_complement: rawDeliveryComplement, delivery_zipcode: rawDeliveryZipcode, delivery_city: rawDeliveryCity, delivery_notes: rawDeliveryNotes, location_id: rawLocationId, tip_cents: rawTipCents, menu_id: rawMenuId, promo_code: rawPromoCode, use_loyalty_reward: rawUseLoyaltyReward, scheduled_for: rawScheduledFor, customer_email: rawCustomerEmail, customer_language: rawCustomerLanguage, marketing_sms_opt_in: rawSmsOptIn, marketing_email_opt_in: rawEmailOptIn, table_name: rawTableName, table_id: rawTableId, analytics_session_id: rawAnalyticsSessionId } = parsed.data
 
       const { table_check_id: sharedCheckId, table_check_token: sharedCheckToken } = parsed.data
+      if (parsed.data.counter_terminal && parsed.data.counter_pix) return NextResponse.json({ error: 'Select one counter payment method' }, { status: 400 })
       const service = owned ? undefined : await createServiceClient()
 
       const { data: tenantSettings, error: tenantError } = owned ? await owned.tenantSettings() : await service!
@@ -354,7 +357,14 @@ async function handlePOST(request: Request) {
           return NextResponse.json({ error: 'Simulated card sales require a configured US staff counter' }, { status: 403 })
         }
       }
-      const initialStatus = requiresPayment || terminalReader ? 'awaiting_payment' : 'pending'
+      const pixPilot = parsed.data.counter_pix ? pixRegisterPilots(tenant_id).find(pilot => pilot.locationId === locationId) : undefined
+      if (parsed.data.counter_pix) {
+        if (!owned || !isStaffOrder || !pixPilot || !idempotencyKey || !rawLocationId || rawOrderType !== 'pickup'
+          || tableId || sharedCheck || rawScheduledFor || !isBrazilPixMarket(settings.country, settings.currency)) {
+          return NextResponse.json({ error: 'Simulated Pix sales require a configured Brazilian staff counter' }, { status: 403 })
+        }
+      }
+      const initialStatus = requiresPayment || terminalReader || pixPilot ? 'awaiting_payment' : 'pending'
 
       // ── Catalog, from the database only (P2-07 / EX-03) ───────────────────────
       // Products of this restaurant with their menu: the menu decides whether the
@@ -570,6 +580,9 @@ async function handlePOST(request: Request) {
       if (terminalReader && (totalCents < TERMINAL_MIN_MINOR || totalCents > TERMINAL_MAX_MINOR)) {
         return NextResponse.json({ error: 'The order total is outside the simulated card payment range' }, { status: 422 })
       }
+      if (pixPilot && (totalCents < PIX_MIN_MINOR || totalCents > PIX_MAX_MINOR)) {
+        return NextResponse.json({ error: 'The order total is outside the simulated Pix payment range' }, { status: 422 })
+      }
       const storesBreakdown = taxPromo.ready && (priced.discountCents > 0 || priced.taxCents > 0)
       const appliedPromoCode = priced.discountCents > 0 && !rewardPromo ? taxPromo.promo!.code : null
 
@@ -620,7 +633,7 @@ async function handlePOST(request: Request) {
       const trustedOrder = {
         ...orderRow,
         idempotency_key: idempotencyKey,
-        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(sharedCheck ? { table_check_id: sharedCheck.id } : {}), ...(terminalReader ? { counter_terminal: true } : {}), ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
+        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(sharedCheck ? { table_check_id: sharedCheck.id } : {}), ...(terminalReader ? { counter_terminal: true } : {}), ...(pixPilot ? { counter_pix: true } : {}), ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
       }
       const { data: created, error: createError } = owned ? await owned.create(trustedOrder, itemRows, sessionCustomer?.id ?? null) : await service!.rpc('create_order_with_items', {
         p_order: trustedOrder,
@@ -677,10 +690,11 @@ async function handlePOST(request: Request) {
       }
 
       if (terminalReader && owned) await owned.attachTerminalAttempt(order.id, terminalReader.locationId, terminalReader, order.replayed)
+      if (pixPilot && owned) await owned.attachPixAttempt(order.id, pixPilot.locationId, order.replayed)
 
       return NextResponse.json({
         id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type,
-        requires_payment: requiresPayment, ...(sharedCheck ? { on_table_check: true } : {}), ...(terminalReader ? { counter_terminal: true } : {}),
+        requires_payment: requiresPayment, ...(sharedCheck ? { on_table_check: true } : {}), ...(terminalReader ? { counter_terminal: true } : {}), ...(pixPilot ? { counter_pix: true } : {}),
       })
     }
     const response = ordersDataOwned() ? await withOwnedOrders(parsed.data.tenant_id, true, checkout) : await checkout()

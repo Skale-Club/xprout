@@ -9,8 +9,10 @@ import { readOwnedWaiter } from '@/lib/data/owned-waiter-runtime'
 import { readOwnedTenantCapabilities } from '@/lib/data/tenant-plan-runtime'
 import { cashRegisterLocations } from '@/lib/data/pos-cash-runtime'
 import { terminalRegisterLocationIds } from '@/lib/data/pos-terminal-runtime'
+import { pixRegisterLocationIds } from '@/lib/data/pos-pix-runtime'
 import { restaurantPosLocale } from '@/lib/orders/pos-locale'
 import { isUsTerminalMarket } from '@/lib/orders/pos-terminal-config'
+import { isBrazilPixMarket } from '@/lib/orders/pos-pix-config'
 import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
 import type { ServiceSettings } from '@/lib/service-modes'
 import { createClient } from '@/lib/supabase/server'
@@ -60,6 +62,7 @@ export default async function WaiterServerPage({ params }: Props) {
     const group = <T extends { product_id: string }>(rows: T[]) => rows.reduce<Record<string, T[]>>((acc, row) => { (acc[row.product_id] ??= []).push(row); return acc }, {})
     const colors = data.settings as { currency?: string; primary_color?: string; country?: string } | null
     const terminalLocationIds = isUsTerminalMarket(colors?.country, colors?.currency) ? await terminalRegisterLocationIds(data.tenant.id) : []
+    const pixLocationIds = isBrazilPixMarket(colors?.country, colors?.currency) ? await pixRegisterLocationIds(data.tenant.id) : []
     return (
       <WaiterPage
         key={`${actorId}:${data.tenant.id}`}
@@ -77,6 +80,7 @@ export default async function WaiterServerPage({ params }: Props) {
         locations={data.locations as never[]}
         counterLocationIds={cashRegisterLocations(data.tenant.id)}
         terminalLocationIds={terminalLocationIds}
+        pixLocationIds={pixLocationIds}
         sharedCheckLocationIds={sharedCheckLocationIds(data.tenant.id).filter(id => cashRegisterLocations(data.tenant.id).includes(id))}
         currency={colors?.currency ?? 'USD'}
         locale={restaurantPosLocale(colors?.country, colors?.currency)}

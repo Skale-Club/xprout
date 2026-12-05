@@ -49,6 +49,12 @@ describe('kitchen display order queues and actions', () => {
     expect(getKitchenOrderActions({ ...checkout('awaiting_payment', 'pickup'), pos_terminal_reserved: true })).toBeNull()
   })
 
+  it('exposes fulfillment on a confirmed Pix sale and keeps it out of kitchen cancellation', () => {
+    expect(getKitchenOrderActions({ ...checkout('paid', 'pickup'), pos_pix_reserved: true }))
+      .toEqual({ next: 'preparing', label: 'Start preparing', canCancel: false })
+    expect(getKitchenOrderActions({ ...checkout('awaiting_payment', 'pickup'), pos_pix_reserved: true })).toBeNull()
+  })
+
   it.each(['awaiting_payment', 'payment_failed', 'done', 'cancelled'] as const)(
     'keeps %s out of the actionable queue', status => {
       expect(getKitchenOrderActions(checkout(status))).toBeNull()

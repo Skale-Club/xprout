@@ -1,3 +1,5 @@
+import { registerSandboxPort } from './pos-pilot-locations'
+
 type TerminalEnvironment = Record<string, string | undefined>
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -8,11 +10,7 @@ export const TERMINAL_MIN_MINOR = 50
 export const TERMINAL_MAX_MINOR = 99_999_999
 
 export function terminalSandboxPort(env: TerminalEnvironment = process.env) {
-  if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') return null
-  const configured = env.POS_TERMINAL_SANDBOX_PORT ?? ''
-  if (!/^\d{4,5}$/.test(configured)) return null
-  const port = Number(configured)
-  return port >= 1024 && port <= 65535 ? port : null
+  return registerSandboxPort(env.NODE_ENV, env.POS_TERMINAL_SANDBOX_PORT)
 }
 
 export function terminalSandboxLocations(tenantId: string, env: TerminalEnvironment = process.env) {

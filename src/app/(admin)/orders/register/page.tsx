@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation'
 import { getRegisterActor, registerSetup } from '@/lib/data/pos-cash-runtime'
 import { terminalRegisterLocationIds } from '@/lib/data/pos-terminal-runtime'
+import { pixRegisterLocationIds } from '@/lib/data/pos-pix-runtime'
 import { OrderDataError } from '@/lib/data/orders'
 import RegisterClient from './RegisterClient'
 
@@ -17,8 +18,8 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   const initialLocationId = locations.find(item => item.id === location)?.id
   const initialOrderId = initialLocationId && typeof order === 'string' && /^[0-9a-f-]{36}$/i.test(order) ? order : undefined
   const initialCheckId = initialLocationId && typeof check === 'string' && /^[0-9a-f-]{36}$/i.test(check) ? check : undefined
-  const terminalLocationIds = await terminalRegisterLocationIds(actor.tenantId)
+  const [terminalLocationIds, pixLocationIds] = await Promise.all([terminalRegisterLocationIds(actor.tenantId), pixRegisterLocationIds(actor.tenantId)])
   return <RegisterClient locations={locations} currency={currency} canManage={actor.role !== 'store-staff'}
     recoveryScope={`${actor.tenantId}:${actor.actorId}`} initialLocationId={initialLocationId} initialOrderId={initialOrderId} initialCheckId={initialCheckId}
-    locale={locale} restaurantName={actor.restaurantName} terminalLocationIds={terminalLocationIds} />
+    locale={locale} restaurantName={actor.restaurantName} terminalLocationIds={terminalLocationIds} pixLocationIds={pixLocationIds} />
 }

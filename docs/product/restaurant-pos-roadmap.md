@@ -48,7 +48,15 @@ Set up a fictional US restaurant with USD, staff ordering and an active branch i
 
 Run `npx vitest run tests/unit/pos-terminal-sandbox.test.ts tests/unit/pos-terminal-checkout.test.ts tests/unit/pos-terminal-route.test.ts` for local SDK and API checks. The disposable Terminal PostgreSQL test runs in CI and covers the same-intent retry from a real durable reservation. Validate an actual Stripe sandbox account, connected-account routing, commercial card receipts, refunds, settlement and a physical reader before rollout.
 
-Brazilian Pix availability depends on the payment account and merchant category. NFC-e approval, cancellation and the authorized DANFE are independent of cash or Pix collection. São Paulo is an example of a state with its own implementation guidance. [Stripe Pix](https://docs.stripe.com/payments/pix) · [National NFC-e documentation](https://www.nfe.fazenda.gov.br/pOrtaL/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D) · [São Paulo NFC-e](https://portal.fazenda.sp.gov.br/servicos/nfce)
+### Brazil Pix counter rehearsal
+
+Use a fictional Brazil restaurant with BRL, native staff ordering and an active branch in an isolated development database. Apply `20261204200000_pos_pix_attempts.sql` after the Terminal and other owned POS migrations. Run `node scripts/pos-pix-fixture.mjs 4511` and keep the local fixture running throughout the rehearsal. Configure `POS_PIX_SANDBOX_PORT=4511` and `POS_PIX_SANDBOX_PILOTS=<tenant-uuid>:<location-uuid>` with the same branch in `POS_CASH_PILOTS`. Enable the native auth, orders and payment data paths.
+
+1. Start a simulated Pix sale on the waiter screen, add items and save it for the register. Generate the QR Code in the Pix section, even with the cash drawer closed. The code and copyable string are designed exclusively for the local fixture. The register renders one QR at a time on a 240×240 canvas with an exact bounded synthetic payload and a four-module quiet zone. No image file, upload or external URL is involved.
+2. While awaiting confirmation, send `{"outcome":"paid"}` with `Content-Type: application/json` to `POST http://127.0.0.1:4511/charges/<order-uuid>/simulate`. Use **Consultar pagamento Pix**. The original order enters the kitchen after the server verifies its identifier, BRL amount and capture time.
+3. Rehearse `expired` and `canceled` on distinct orders. Check the outcome in the register and confirm the QR disappears and the kitchen queue excludes those orders. Replay a lost create response and recover the original charge. Reservations keep other tenders from collecting that sale.
+
+Commercial Pix still needs an eligible real provider and merchant account, signed confirmation, settlement reconciliation and refunds. Fiscal acceptance is independent of payment collection and requires jurisdiction-specific NFC-e homologation. São Paulo is an example with its own guidance. [Banco Central Pix Cobrança](https://www.bcb.gov.br/estabilidadefinanceira/pix-cobranca) · [Stripe Pix](https://docs.stripe.com/payments/pix) · [National NFC-e documentation](https://www.nfe.fazenda.gov.br/pOrtaL/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D) · [São Paulo NFC-e](https://portal.fazenda.sp.gov.br/servicos/nfce)
 
 ## Delivery assumptions
 

@@ -15,6 +15,8 @@ import { restaurantTableLocationReady } from './restaurant-table-locations'
 import { restaurantPosLocale, type PosLocale } from '../orders/pos-locale'
 import { lockTableCheckForOrder, readTableCheckBalance, tableCheckSchemaReady } from './pos-table-checks'
 import { reserveTerminalAttempt, terminalAttemptSchemaReady } from './pos-terminal-attempts'
+import { reservePixAttempt, pixAttemptSchemaReady } from './pos-pix-attempts'
+import { COUNTER_TENDER_COLUMNS } from '../orders/counter-tender'
 import type { OrderEmailData, OrderEmailKind } from '../orders/order-emails'
 import type { Order, OrderItem, UserRole } from '@/types/database'
 
@@ -97,10 +99,10 @@ export const LOYALTY_ORDER_COLUMNS = ' loyalty_points_redeemed'
 export const SCHEDULED_ORDER_COLUMNS = ' scheduled_for'
 
 export async function orderPaymentEvidenceColumns(query: OrderQuery) {
+  const columns = ['payment_confirmed_at', 'cash_collection_id', 'cash_refunded_minor', 'pos_table_check_id', ...COUNTER_TENDER_COLUMNS]
   const result = await query(`SELECT column_name FROM information_schema.columns WHERE table_schema='public'
-    AND table_name='orders' AND column_name IN ('payment_confirmed_at','cash_collection_id','cash_refunded_minor','pos_table_check_id','pos_terminal_reserved')`)
-  return ['payment_confirmed_at', 'cash_collection_id', 'cash_refunded_minor', 'pos_table_check_id', 'pos_terminal_reserved']
-    .filter(column => result.rows.some(row => row.column_name === column))
+    AND table_name='orders' AND column_name=ANY($1::text[])`, [columns])
+  return columns.filter(column => result.rows.some(row => row.column_name === column))
 }
 export const ITEM_COLUMNS = 'id order_id product_id product_name quantity unit_price selected_options notes ingredient_modifications added_via'
 const SETTINGS_COLUMNS = 'orders_enabled direct_orders_enabled table_management_enabled whatsapp_orders_enabled whatsapp tips_enabled item_notes_enabled ingredient_customization_enabled dine_in_enabled pickup_enabled delivery_enabled upsell_enabled delivery_fee_cents currency country amber_threshold_minutes red_threshold_minutes region'
@@ -268,6 +270,11 @@ export class OwnedOrderRepository {
   async attachTerminalAttempt(orderId: string, locationId: string, config: { readerId: string; stripeLocationId: string }, replayed: boolean) {
     if (!(await terminalAttemptSchemaReady(this.query))) throw new OrderDataError(503, 'Simulated card orders are unavailable')
     await reserveTerminalAttempt(this.query, { tenantId: this.tenantId, locationId, orderId }, config, replayed)
+  }
+
+  async attachPixAttempt(orderId: string, locationId: string, replayed: boolean) {
+    if (!(await pixAttemptSchemaReady(this.query))) throw new OrderDataError(503, 'Simulated Pix orders are unavailable')
+    await reservePixAttempt(this.query, { tenantId: this.tenantId, locationId, orderId }, replayed)
   }
 
   async staffNeedsSharedCheck(tableId: string, locationId: string, replayKey: string | null) {
@@ -497,12 +504,13 @@ export class OwnedOrderRepository {
     if (!UUID.test(id) || !isOrderStatus(status)) throw new OrderDataError(400, 'Invalid order')
     const evidence = status === 'cancelled' ? await orderPaymentEvidenceColumns(this.query) : []
     const checkColumn = evidence.includes('pos_table_check_id') ? ',location_id,pos_table_check_id' : ''
-    const terminalColumn = evidence.includes('pos_terminal_reserved') ? ',pos_terminal_reserved' : ''
-    const existing = (await this.query(`SELECT id,status,order_type${checkColumn}${terminalColumn} FROM public.orders WHERE tenant_id=$1 AND id=$2 LIMIT 1`, [this.tenantId, id])).rows[0]
+    const tenderColumns = COUNTER_TENDER_COLUMNS.filter(column => evidence.includes(column)).map(column => `,${column}`).join('')
+    const existing = (await this.query(`SELECT id,status,order_type${checkColumn}${tenderColumns} FROM public.orders WHERE tenant_id=$1 AND id=$2 LIMIT 1`, [this.tenantId, id])).rows[0]
     if (!existing) throw new OrderDataError(404, 'Order not found')
     if (!isOrderStatus(existing.status)) throw new OrderDataError(503, 'Order status is unavailable')
     if (existing.status === status) return { id, status }
     if (status === 'cancelled' && existing.pos_terminal_reserved === true) throw new OrderDataError(409, 'Resolve this card payment from the register')
+    if (status === 'cancelled' && existing.pos_pix_reserved === true) throw new OrderDataError(409, 'Resolve this Pix payment from the register')
     if (!canKitchenMove(existing.status, status, String(existing.order_type))) throw new OrderDataError(409, `An order cannot go from ${existing.status} to ${status}`)
     if (typeof existing.pos_table_check_id === 'string' && typeof existing.location_id === 'string') {
       const check = await readTableCheckBalance(this.query, {
