@@ -245,10 +245,10 @@ function componentExports(file, load, cache, inProgress = new Set()) {
       add('default', ts.isIdentifier(node.expression) ? node.expression.text : title(path.posix.basename(file, '.tsx')));
     }
     if (!ts.isExportDeclaration(node) || node.isTypeOnly || !node.exportClause || !ts.isNamedExports(node.exportClause)) continue;
-    const module = node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+    const modulePath = node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
       ? localModule(file, node.moduleSpecifier.text, load)
       : null;
-    const upstream = module ? componentExports(module, load, cache, inProgress) : null;
+    const upstream = modulePath ? componentExports(modulePath, load, cache, inProgress) : null;
     for (const element of node.exportClause.elements) {
       if (element.isTypeOnly) continue;
       const original = (element.propertyName ?? element.name).text;

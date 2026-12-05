@@ -95,8 +95,8 @@ export function Dynamic<P extends object>(
   options?: { loading?: ComponentType<{ isLoading: boolean }> },
 ) {
   const View = lazy(async () => {
-    const module = await load();
-    return 'default' in module ? module : { default: module };
+    const loadedComponent = await load();
+    return 'default' in loadedComponent ? loadedComponent : { default: loadedComponent };
   });
   const Loading = options?.loading;
   return function LocalDynamic(props: P) {
