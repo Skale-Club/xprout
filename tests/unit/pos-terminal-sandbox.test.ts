@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createStripeTerminalSandbox, TerminalSandboxError } from '@/lib/orders/pos-terminal-sandbox'
+import { createPosTerminalFixture } from '../../scripts/pos-terminal-fixture.mjs'
 
 const scope = {
   readerId: 'tmr_rehearsal', locationId: 'tml_rehearsal',
@@ -221,4 +222,43 @@ describe('US Stripe Terminal sandbox protocol over the installed SDK', () => {
     await expect(terminal.status(scope, intentId)).rejects.toBeInstanceOf(TerminalSandboxError)
     expect(sandbox.actual.writes).toHaveLength(0)
   })
+})
+
+it('rehearses SDK retries and simulated outcomes through the reusable loopback fixture', async () => {
+  const { server, dropNextProcessResponses, presentCard } = createPosTerminalFixture()
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Missing local fixture port')
+    const stripe = new Stripe('sk_test_xprout_loopback_fixture', {
+      host: '127.0.0.1', port: address.port, protocol: 'http', maxNetworkRetries: 0, timeout: 2000,
+      apiVersion: '2026-04-22.dahlia', telemetry: false,
+    })
+    const terminal = createStripeTerminalSandbox(stripe)
+    const { intentId } = await terminal.createIntent(scope)
+    expect(await terminal.createIntent(scope)).toEqual({ intentId })
+    await expect(terminal.createIntent({ ...scope, amountMinor: scope.amountMinor + 1 }))
+      .rejects.toMatchObject({ code: 'provider_unavailable' })
+
+    dropNextProcessResponses(2)
+    await expect(terminal.process(scope, intentId, 1)).rejects.toMatchObject({ code: 'provider_unavailable' })
+    expect(await terminal.process(scope, intentId, 1)).toEqual({ state: 'submitted' })
+    presentCard('declined')
+    expect(await terminal.status(scope, intentId)).toEqual({ state: 'declined' })
+
+    await terminal.process(scope, intentId, 2)
+    const simulated = await fetch(`http://127.0.0.1:${address.port}/__simulate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ outcome: 'approved' }),
+    })
+    expect(simulated.ok).toBe(true)
+    expect(await simulated.json()).toEqual({ simulated: true })
+    expect(await terminal.status(scope, intentId)).toEqual({ state: 'paid' })
+  } finally {
+    const closed = once(server, 'close')
+    server.close()
+    server.closeAllConnections()
+    await closed
+  }
 })

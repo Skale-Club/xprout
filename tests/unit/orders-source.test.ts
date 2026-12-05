@@ -25,7 +25,7 @@ const result = <T>(data: T) => ({ data, error: null })
 const repository = {
   tenantSettings: vi.fn(), capabilities: vi.fn(), stripeEnabled: vi.fn(), products: vi.fn(), optionGroups: vi.fn(),
   ingredients: vi.fn(), deliveryZones: vi.fn(), create: vi.fn(), list: vi.fn(), move: vi.fn(), recordAnalytics: vi.fn(), taxPromo: vi.fn(), deliveryRules: vi.fn(), checkoutFields: vi.fn(), contactReady: vi.fn(), recordContact: vi.fn(), recordTaxPromo: vi.fn(), scheduling: vi.fn(), recordScheduledFor: vi.fn(),
-  table: vi.fn(), location: vi.fn(), lockSharedCheck: vi.fn(), attachSharedCheck: vi.fn(), staffNeedsSharedCheck: vi.fn(),
+  table: vi.fn(), location: vi.fn(), lockSharedCheck: vi.fn(), attachSharedCheck: vi.fn(), attachTerminalAttempt: vi.fn(), staffNeedsSharedCheck: vi.fn(),
 }
 const input = { tenant_id: tenantId, customer_name: 'Guest', customer_phone: '5550100200', items: [{ product_id: productId, quantity: 2, unit_price: 0.01, product_name: 'Forged label' }] }
 const request = (body: unknown, path = '/api/orders', method = 'POST') => new Request(`http://localhost${path}`, { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json','Idempotency-Key': 'offline-checkout-key' } })
@@ -58,6 +58,51 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks() })
 
 describe('owned orders route source selection', () => {
+  describe('staff Terminal counter sale', () => {
+    const locationId = randomUUID()
+    const terminalInput = { ...input, order_type: 'pickup', location_id: locationId, counter_terminal: true }
+
+    beforeEach(() => {
+      vi.stubEnv('OWNED_AUTH_ENABLED', 'true')
+      vi.stubEnv('POS_CASH_PILOTS', `${tenantId}:${locationId}`)
+      vi.stubEnv('POS_TERMINAL_SANDBOX_PORT', '4510')
+      vi.stubEnv('POS_TERMINAL_SANDBOX_PILOTS', `${tenantId}:${locationId}:tml_rehearsal:tmr_rehearsal`)
+      mocks.effective.mockResolvedValue({ tenantId, role: 'store-staff' })
+      repository.tenantSettings.mockResolvedValue(result({ id: tenantId, tenant_settings: { ...settings, currency: 'USD' } }))
+      repository.location.mockResolvedValue(result({ id: locationId }))
+      repository.capabilities.mockResolvedValue({ ...caps, pickup: true })
+      repository.create.mockResolvedValue(result({ id, status: 'awaiting_payment', total: 25, order_type: 'pickup', replayed: false }))
+    })
+
+    it('reserves a catalog-priced USD order in the same transaction and leaves it awaiting card payment', async () => {
+      const response = await POST(terminalInput)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ id, status: 'awaiting_payment', total: 25, counter_terminal: true, requires_payment: false })
+      expect(repository.create.mock.calls[0][0]).toMatchObject({ customer_id: null, status: 'awaiting_payment', currency: 'USD', total: 25 })
+      expect(repository.attachTerminalAttempt).toHaveBeenCalledWith(id, locationId,
+        expect.objectContaining({ readerId: 'tmr_rehearsal', stripeLocationId: 'tml_rehearsal' }), false)
+      expect(mocks.transaction).toHaveBeenCalledTimes(1)
+      expect(repository.stripeEnabled).not.toHaveBeenCalled()
+    })
+
+    it('rejects guest requests and locations outside the US/USD pilot before creating an order', async () => {
+      mocks.effective.mockResolvedValueOnce(null)
+      expect((await POST(terminalInput)).status).toBe(403)
+      repository.tenantSettings.mockResolvedValueOnce(result({ id: tenantId, tenant_settings: { ...settings, country: 'BR', currency: 'BRL' } }))
+      expect((await POST(terminalInput)).status).toBe(403)
+      vi.stubEnv('OWNED_PAYMENT_DATA_ENABLED', 'false')
+      expect((await POST(terminalInput)).status).toBe(403)
+      expect(repository.create).not.toHaveBeenCalled()
+      expect(repository.attachTerminalAttempt).not.toHaveBeenCalled()
+    })
+
+    it('uses the existing reservation when recovery replays the same staff sale', async () => {
+      repository.create.mockResolvedValue(result({ id, status: 'paid', total: 25, order_type: 'pickup', replayed: true }))
+      expect((await POST(terminalInput)).status).toBe(200)
+      expect(repository.attachTerminalAttempt).toHaveBeenCalledWith(id, locationId, expect.any(Object), true)
+    })
+  })
+
   describe('shared table check checkout', () => {
     const tableId = randomUUID(), locationId = randomUUID(), checkId = randomUUID()
     const token = 'x'.repeat(32)

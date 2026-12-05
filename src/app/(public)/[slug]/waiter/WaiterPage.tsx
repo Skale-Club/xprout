@@ -65,6 +65,7 @@ interface Props {
   activeOrders: ActiveOrder[] | null
   locations: { id: string; name: string }[] | null
   counterLocationIds?: string[]
+  terminalLocationIds?: string[]
   sharedCheckLocationIds?: string[]
   currency: string
   locale?: WaiterLocale
@@ -89,13 +90,13 @@ interface PendingRound {
   body: string
 }
 
-export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables, categories, products, optionGroupsByProductId, productIngredientsByProductId = {}, capabilities, activeOrders, locations, counterLocationIds = [], sharedCheckLocationIds = [], currency, locale = 'en-US', primaryColor }: Props) {
+export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables, categories, products, optionGroupsByProductId, productIngredientsByProductId = {}, capabilities, activeOrders, locations, counterLocationIds = [], terminalLocationIds = [], sharedCheckLocationIds = [], currency, locale = 'en-US', primaryColor }: Props) {
   const { copy, lang, price } = waiterPresentation(locale, currency)
   const ingredientCopy = getMenuCopy(lang)
   const [selectedTable, setSelectedTable] = useState<Table | null>(null)
   const [tableSelection, setTableSelection] = useState(0)
-  const [counterSale, setCounterSale] = useState(false)
-  const [confirmedCounterOrder, setConfirmedCounterOrder] = useState<string | null>(null)
+  const [counterSale, setCounterSale] = useState<'cash' | 'terminal' | null>(null)
+  const [confirmedCounterOrder, setConfirmedCounterOrder] = useState<{ id: string; locationId: string; terminal: boolean } | null>(null)
   const [cart, setCart] = useState<WaiterLine[]>([])
   const submittingRef = useRef(false)
   const [pendingRound, setPendingRound] = useState<PendingRound | null>(null)
@@ -124,6 +125,8 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
   })
   const canSendToCheck = !sharedCheckEnabled || tableCheck.ready
   const movingCheck = tableCheck.operation === 'transfer'
+  const focusedCounterOrder = confirmedCounterOrder?.locationId === locationId ? confirmedCounterOrder : null
+  const registerHref = `/orders/register?location=${encodeURIComponent(locationId)}${focusedCounterOrder ? `&order=${encodeURIComponent(focusedCounterOrder.id)}` : ''}`
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -198,7 +201,7 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
     setSubmitError(null)
     rememberRound(round)
 
-    const complete = (orderId: string) => {
+    const complete = (orderId: string, requested: { order_type?: string; location_id?: string; counter_terminal?: boolean }) => {
       rememberRound(null)
       submissionVersion.current++
       if (selectedTable) {
@@ -211,22 +214,26 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
         }])
       }
       setCart([])
-      if (counterSale) setConfirmedCounterOrder(orderId)
+      if (requested.order_type === 'pickup' && requested.location_id && counterLocationIds.includes(requested.location_id)) {
+        setLocationId(requested.location_id)
+        setConfirmedCounterOrder({ id: orderId, locationId: requested.location_id, terminal: requested.counter_terminal === true })
+      }
       setSubmitted(true)
       setTimeout(() => {
         setSubmitted(false)
         setSelectedTable(null)
-        setCounterSale(false)
+        setCounterSale(null)
       }, 2000)
     }
 
     try {
+      const requested = JSON.parse(round.body) as { order_type?: string; location_id?: string; counter_terminal?: boolean }
       if (recovering) {
         const lookup = await fetch(`${statusUrl}&attempt=${encodeURIComponent(round.key)}`, { cache: 'no-store', signal: AbortSignal.timeout(15_000) })
         if (!lookup.ok) throw new Error('The previous order result is unavailable')
         const data = await lookup.json() as { order: { id: string } | null }
         if (data.order?.id) {
-          complete(data.order.id)
+          complete(data.order.id, requested)
           return
         }
       }
@@ -249,7 +256,7 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
         return
       }
       if (!res.ok || typeof data.id !== 'string') throw new Error('Order result is unavailable')
-      complete(data.id)
+      complete(data.id, requested)
     } catch {
       setSubmitError(copy.cannotConfirm)
     } finally {
@@ -271,6 +278,7 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
       table_id: selectedTable?.id,
       location_id: locationId || undefined,
       ...(checkId ? { table_check_id: checkId } : {}),
+      ...(counterSale === 'terminal' ? { counter_terminal: true } : {}),
       items: waiterOrderItems(cart),
     }
     const attempt = idempotencyKeyFor(null, body)
@@ -324,14 +332,17 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
           {statusStale && <p role="status" className="mb-4 text-sm text-amber-800">{copy.tableUpdatesUnavailable}</p>}
           {recoverRound}
           {submitError && !pendingRound && <p role="alert" className="mb-4 text-sm text-red-700">{submitError}</p>}
-          {submitted && <p role="status" className="mb-4 text-sm text-green-800">{copy.orderConfirmed}</p>}
+          {submitted && <p role="status" className="mb-4 text-sm text-green-800">{focusedCounterOrder?.terminal ? copy.terminalOrderSaved : copy.orderConfirmed}</p>}
           {counterLocationIds.includes(locationId) && (
             <div className="mb-4 flex flex-wrap items-center gap-3">
               <button type="button" disabled={!storageReady || Boolean(pendingRound) || submitted}
-                onClick={() => { setCounterSale(true); setConfirmedCounterOrder(null); setCart([]); setSubmitError(null) }}
+                onClick={() => { setCounterSale('cash'); setConfirmedCounterOrder(null); setCart([]); setSubmitError(null) }}
                 className="min-h-11 rounded-lg bg-zinc-950 px-4 text-sm font-semibold text-white disabled:opacity-50">{copy.newCounterSale}</button>
-              <Link href={`/orders/register?location=${encodeURIComponent(locationId)}${confirmedCounterOrder ? `&order=${encodeURIComponent(confirmedCounterOrder)}` : ''}`} className="flex min-h-11 items-center text-sm font-semibold underline">
-                {confirmedCounterOrder ? copy.collectInRegister(confirmedCounterOrder.slice(0, 8).toUpperCase()) : copy.openRegister}
+              {terminalLocationIds.includes(locationId) && <button type="button" disabled={!storageReady || Boolean(pendingRound) || submitted}
+                onClick={() => { setCounterSale('terminal'); setConfirmedCounterOrder(null); setCart([]); setSubmitError(null) }}
+                className="min-h-11 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-950 disabled:opacity-50">{copy.newTerminalSale}</button>}
+              <Link href={registerHref} className="flex min-h-11 items-center text-sm font-semibold underline">
+                {focusedCounterOrder ? copy.collectInRegister(focusedCounterOrder.id.slice(0, 8).toUpperCase()) : copy.openRegister}
               </Link>
             </div>
           )}
@@ -373,12 +384,12 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
     <div lang={locale} className="min-h-screen bg-zinc-50">
       {/* Header */}
       <div className="sticky top-0 z-30 bg-white border-b border-zinc-200 px-4 py-3 flex items-center gap-3">
-        <button onClick={() => { setSelectedTable(null); setCounterSale(false) }} disabled={submitting || tableCheck.busy} aria-label={copy.backToTables} className="p-2 rounded-lg hover:bg-zinc-100 transition-colors">
+        <button onClick={() => { setSelectedTable(null); setCounterSale(null) }} disabled={submitting || tableCheck.busy} aria-label={copy.backToTables} className="p-2 rounded-lg hover:bg-zinc-100 transition-colors">
           <ChevronLeft className="w-5 h-5 text-zinc-600" />
         </button>
         <div className="flex-1">
           <p className="text-[13px] text-zinc-600 font-medium">{copy.newOrderFor}</p>
-          <h2 className="text-base font-bold text-zinc-900">{selectedTable?.name ?? copy.counterSale}</h2>
+          <h2 className="text-base font-bold text-zinc-900">{selectedTable?.name ?? (counterSale === 'terminal' ? copy.terminalSale : copy.counterSale)}</h2>
         </div>
         {cartCount > 0 && (
           <button
@@ -398,6 +409,9 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
       <div className="px-4 pt-3">
         <WaiterCallsPanel tenantId={tenantId} locale={locale} compact />
         {recoverRound}
+        {submitted && focusedCounterOrder?.terminal && <p role="status" className="my-3 text-sm text-zinc-700">
+          {copy.terminalOrderSaved} <Link className="font-semibold underline" href={registerHref}>{copy.openRegister}</Link>
+        </p>}
         {sharedCheckEnabled && <WaiterTableCheck slug={slug} lang={lang} copy={copy} state={tableCheck}
           orderBusy={submitting || submitted || Boolean(pendingRound)} hasDraft={cartCount > 0}
           registerEnabled={counterLocationIds.includes(locationId)} tables={tables} />}
@@ -535,7 +549,7 @@ export default function WaiterPage({ slug, actorId, tenantId, tenantName, tables
             disabled={submitting || Boolean(pendingRound) || !canSendToCheck}
             className="w-full py-3.5 bg-zinc-900 text-white font-bold rounded-xl hover:bg-zinc-800 disabled:opacity-60 transition-colors text-sm"
           >
-            {submitting ? copy.sending : submitError ? copy.retry : selectedTable ? copy.sendToTable(selectedTable.name) : copy.sendCounterOrder}
+            {submitting ? copy.sending : submitError ? copy.retry : selectedTable ? copy.sendToTable(selectedTable.name) : counterSale === 'terminal' ? copy.saveTerminalOrder : copy.sendCounterOrder}
           </button>
         </div>
       )}

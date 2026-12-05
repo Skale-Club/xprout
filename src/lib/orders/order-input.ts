@@ -74,6 +74,7 @@ export const createOrderSchema = z.object({
   table_id: z.string().max(64).nullish(),
   table_check_id: uuid.nullish(),
   table_check_token: z.string().regex(/^[A-Za-z0-9_-]{32}$/).nullish(),
+  counter_terminal: z.literal(true).optional(),
   analytics_session_id: z.string().max(64).nullish(),
 })
 

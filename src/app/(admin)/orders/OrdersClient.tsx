@@ -64,14 +64,14 @@ const ADVANCE_LABEL: Record<AdvanceStatus, string> = {
   done: 'Complete',
 }
 
-export function getKitchenOrderActions({ status, order_type }: Pick<Order, 'status' | 'order_type'>) {
+export function getKitchenOrderActions({ status, order_type, pos_terminal_reserved }: Pick<Order, 'status' | 'order_type' | 'pos_terminal_reserved'>) {
   const next = status === 'ready' && order_type === 'delivery' ? 'out_for_delivery' : NEXT_STATUS[status]
   if (!next || !canKitchenMove(status, next, order_type)) return null
 
   return {
     next,
     label: status === 'out_for_delivery' ? 'Mark delivered' : ADVANCE_LABEL[next],
-    canCancel: canKitchenMove(status, 'cancelled', order_type),
+    canCancel: pos_terminal_reserved !== true && canKitchenMove(status, 'cancelled', order_type),
   }
 }
 

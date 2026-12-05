@@ -341,6 +341,13 @@ jobs:
           docker run -d --name xm-pos-checks-ci -e POSTGRES_USER=xmartmenu_owner -e POSTGRES_PASSWORD=disposable_ci_only -e POSTGRES_DB=xmartmenu -p 127.0.0.1:55435:5432 postgres:17-alpine
           for i in $(seq 1 30); do docker exec xm-pos-checks-ci pg_isready -h 127.0.0.1 -U xmartmenu_owner -d xmartmenu && break; sleep 2; done
           node --import tsx --test tests/integration/pos-table-checks.test.ts
+      - name: Test Terminal reservation and capture with local Stripe simulation
+        env:
+          POS_TERMINAL_DISPOSABLE_DATABASE_URL: postgresql://xmartmenu_owner:disposable_ci_only@127.0.0.1:55436/xmartmenu
+        run: |
+          docker run -d --name xm-pos-terminal-ci -e POSTGRES_USER=xmartmenu_owner -e POSTGRES_PASSWORD=disposable_ci_only -e POSTGRES_DB=xmartmenu -p 127.0.0.1:55436:5432 postgres:17-alpine
+          for i in $(seq 1 30); do docker exec xm-pos-terminal-ci pg_isready -h 127.0.0.1 -U xmartmenu_owner -d xmartmenu && break; sleep 2; done
+          node --import tsx --test tests/integration/pos-terminal-attempts.test.ts
 
   deploy:
     needs: [checks, e2e, identity-postgres, cutover-postgres, offsite-backup-postgres, owned-schema-postgres]

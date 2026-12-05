@@ -5,6 +5,7 @@ import { cashCurrencyDigits } from '@/lib/orders/cash-money'
 import type { CheckItemSelection, CheckItemUnit, RegisterCheckItemSplit } from '@/lib/orders/check-item-split'
 import { cashReceiptAmounts, cashReceiptReference, PrintCashReceipt, type Receipt } from './CashReceipt'
 import { CheckItemPicker, selectedCheckItemTotal } from './CheckItemPicker'
+import TerminalRegister from './TerminalRegister'
 import { formatRegisterAmount, REGISTER_COPY, registerErrorMessage, selectRegisterLocale, type RegisterLocale } from './register-copy'
 
 type Location = { id: string; name: string }
@@ -47,6 +48,7 @@ type RegisterClientProps = {
   initialLocationId?: string
   initialOrderId?: string
   initialCheckId?: string
+  terminalLocationIds?: string[]
 }
 
 const FIELD = 'min-h-12 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-base text-zinc-950 outline-offset-2 focus-visible:outline-2 focus-visible:outline-primary'
@@ -86,7 +88,7 @@ function amountInput(minor: number, digits: number, locale: RegisterLocale) {
   return new Intl.NumberFormat(locale, { useGrouping: false, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(minor / 10 ** digits)
 }
 
-export default function RegisterClient({ locations, currency, canManage, recoveryScope, initialLocationId, initialOrderId, initialCheckId, locale: requestedLocale, restaurantName }: RegisterClientProps) {
+export default function RegisterClient({ locations, currency, canManage, recoveryScope, initialLocationId, initialOrderId, initialCheckId, terminalLocationIds, locale: requestedLocale, restaurantName }: RegisterClientProps) {
   const [locationId, setLocationId] = useState(() => locations.find(item => item.id === initialLocationId)?.id ?? locations[0]?.id ?? '')
   const location = locations.find(item => item.id === locationId) ?? locations[0]
   const locale = selectRegisterLocale(currency, requestedLocale)
@@ -105,6 +107,10 @@ export default function RegisterClient({ locations, currency, canManage, recover
           </label>
         )}
       </header>
+      {location && terminalLocationIds?.includes(location.id) && (
+        <TerminalRegister key={`terminal:${recoveryScope}:${location.id}`} locationId={location.id}
+          initialOrderId={location.id === initialLocationId ? initialOrderId : undefined} locale={locale} />
+      )}
       {location
         ? <RegisterPanel key={`${recoveryScope}:${location.id}`} location={location} initialOrderId={location.id === initialLocationId ? initialOrderId : undefined}
           initialCheckId={location.id === initialLocationId ? initialCheckId : undefined}
@@ -114,7 +120,7 @@ export default function RegisterClient({ locations, currency, canManage, recover
   )
 }
 
-function RegisterPanel({ location, currency: configuredCurrency, canManage, recoveryScope, initialOrderId, initialCheckId, locale, restaurantName }: Omit<RegisterClientProps, 'locations' | 'initialLocationId' | 'locale'> & { location: Location; locale: RegisterLocale }) {
+function RegisterPanel({ location, currency: configuredCurrency, canManage, recoveryScope, initialOrderId, initialCheckId, locale, restaurantName }: Omit<RegisterClientProps, 'locations' | 'initialLocationId' | 'locale' | 'terminalLocationIds'> & { location: Location; locale: RegisterLocale }) {
   const copy = REGISTER_COPY[locale]
   const storageKey = `xprout-register:${recoveryScope}:${location.id}`
   const [register, setRegister] = useState<Register | null>(null)

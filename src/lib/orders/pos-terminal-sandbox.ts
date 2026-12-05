@@ -1,4 +1,5 @@
 import type Stripe from 'stripe'
+import { TERMINAL_MAX_MINOR, TERMINAL_MIN_MINOR } from './pos-terminal-config'
 
 type TerminalSandboxStripe = Pick<Stripe, 'terminal' | 'paymentIntents'>
 type TerminalReaderResponse = Awaited<ReturnType<TerminalSandboxStripe['terminal']['readers']['retrieve']>>
@@ -29,7 +30,7 @@ function validateScope(scope: TerminalSandboxScope) {
   if (typeof scope?.readerId !== 'string' || !/^tmr_[A-Za-z0-9]{1,124}$/.test(scope.readerId)
     || typeof scope.locationId !== 'string' || !/^tml_[A-Za-z0-9]{1,124}$/.test(scope.locationId)
     || typeof scope.attemptId !== 'string' || !UUID.test(scope.attemptId)
-    || !Number.isSafeInteger(scope.amountMinor) || scope.amountMinor < 50 || scope.amountMinor > 99_999_999) {
+    || !Number.isSafeInteger(scope.amountMinor) || scope.amountMinor < TERMINAL_MIN_MINOR || scope.amountMinor > TERMINAL_MAX_MINOR) {
     throw new TerminalSandboxError('invalid_scope')
   }
   return { ...scope, attemptId: scope.attemptId.toLowerCase() }

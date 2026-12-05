@@ -29,6 +29,8 @@ import { log } from '@/lib/observability/log'
 import { ordersDataOwned, OrderDataError, assertUnambiguousOrderOptionPricing, type OrderPriceGroup, type OwnedOrderRepository } from '@/lib/data/orders'
 import { readLegacyKdsOrders, withOwnedOrders } from '@/lib/data/orders-runtime'
 import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
+import { isUsTerminalMarket, TERMINAL_MAX_MINOR, TERMINAL_MIN_MINOR } from '@/lib/orders/pos-terminal-config'
+import { terminalRegisterReaders } from '@/lib/data/pos-terminal-runtime'
 import { paymentsDataOwned } from '@/lib/data/payments'
 import { ownedAuthSelected, OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
@@ -345,7 +347,14 @@ async function handlePOST(request: Request) {
 
       const requiresPayment = !sharedCheck && !isStaffOrder && (owned ? await owned.stripeEnabled() : await isStripeEnabled(tenant_id, service))
       if(owned&&requiresPayment&&!paymentsDataOwned())throw new OrderDataError(503,'Independent payments must be enabled before accepting online-payment orders')
-      const initialStatus = requiresPayment ? 'awaiting_payment' : 'pending'
+      const terminalReader = parsed.data.counter_terminal ? terminalRegisterReaders(tenant_id).find(reader => reader.locationId === locationId) : undefined
+      if (parsed.data.counter_terminal) {
+        if (!owned || !isStaffOrder || !terminalReader || !idempotencyKey || !rawLocationId || rawOrderType !== 'pickup'
+          || tableId || sharedCheck || rawScheduledFor || !isUsTerminalMarket(settings.country, settings.currency)) {
+          return NextResponse.json({ error: 'Simulated card sales require a configured US staff counter' }, { status: 403 })
+        }
+      }
+      const initialStatus = requiresPayment || terminalReader ? 'awaiting_payment' : 'pending'
 
       // ── Catalog, from the database only (P2-07 / EX-03) ───────────────────────
       // Products of this restaurant with their menu: the menu decides whether the
@@ -558,6 +567,9 @@ async function handlePOST(request: Request) {
       }
       const priced = priceOrder({ subtotalCents, promo: rewardPromo ?? (typedPromo ? taxPromo.promo : null), taxBps: taxPromo.taxBps, deliveryFeeCents, tipCents })
       const totalCents = priced.totalCents
+      if (terminalReader && (totalCents < TERMINAL_MIN_MINOR || totalCents > TERMINAL_MAX_MINOR)) {
+        return NextResponse.json({ error: 'The order total is outside the simulated card payment range' }, { status: 422 })
+      }
       const storesBreakdown = taxPromo.ready && (priced.discountCents > 0 || priced.taxCents > 0)
       const appliedPromoCode = priced.discountCents > 0 && !rewardPromo ? taxPromo.promo!.code : null
 
@@ -608,7 +620,7 @@ async function handlePOST(request: Request) {
       const trustedOrder = {
         ...orderRow,
         idempotency_key: idempotencyKey,
-        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(sharedCheck ? { table_check_id: sharedCheck.id } : {}), ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
+        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(sharedCheck ? { table_check_id: sharedCheck.id } : {}), ...(terminalReader ? { counter_terminal: true } : {}), ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
       }
       const { data: created, error: createError } = owned ? await owned.create(trustedOrder, itemRows, sessionCustomer?.id ?? null) : await service!.rpc('create_order_with_items', {
         p_order: trustedOrder,
@@ -664,9 +676,11 @@ async function handlePOST(request: Request) {
         else await recordTrustedOrderAnalyticsEvent(order.id, 'order_created')
       }
 
+      if (terminalReader && owned) await owned.attachTerminalAttempt(order.id, terminalReader.locationId, terminalReader, order.replayed)
+
       return NextResponse.json({
         id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type,
-        requires_payment: requiresPayment, ...(sharedCheck ? { on_table_check: true } : {}),
+        requires_payment: requiresPayment, ...(sharedCheck ? { on_table_check: true } : {}), ...(terminalReader ? { counter_terminal: true } : {}),
       })
     }
     const response = ordersDataOwned() ? await withOwnedOrders(parsed.data.tenant_id, true, checkout) : await checkout()

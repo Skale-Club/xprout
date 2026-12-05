@@ -43,6 +43,12 @@ describe('kitchen display order queues and actions', () => {
     expect(getKitchenOrderActions(checkout('out_for_delivery', 'delivery'))).toEqual({ next: 'done', label: 'Mark delivered', canCancel: true })
   })
 
+  it('lets the kitchen fulfill a captured Terminal sale without offering cancellation', () => {
+    expect(getKitchenOrderActions({ ...checkout('paid', 'pickup'), pos_terminal_reserved: true }))
+      .toEqual({ next: 'preparing', label: 'Start preparing', canCancel: false })
+    expect(getKitchenOrderActions({ ...checkout('awaiting_payment', 'pickup'), pos_terminal_reserved: true })).toBeNull()
+  })
+
   it.each(['awaiting_payment', 'payment_failed', 'done', 'cancelled'] as const)(
     'keeps %s out of the actionable queue', status => {
       expect(getKitchenOrderActions(checkout(status))).toBeNull()
