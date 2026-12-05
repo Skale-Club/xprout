@@ -82,12 +82,18 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.guard_pos_check_cash_refund() FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+REVOKE ALL ON FUNCTION public.guard_pos_check_cash_refund() FROM PUBLIC, xmartmenu_runtime;
 DROP TRIGGER IF EXISTS pos_cash_entries_check_refund_guard ON public.pos_cash_entries;
 CREATE TRIGGER pos_cash_entries_check_refund_guard BEFORE INSERT ON public.pos_cash_entries
   FOR EACH ROW WHEN (NEW.kind='check_refund') EXECUTE FUNCTION public.guard_pos_check_cash_refund();
 
-DO $$ BEGIN
+DO $$
+DECLARE browser_role name;
+BEGIN
+  FOR browser_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION public.guard_pos_check_cash_refund() FROM %I', browser_role);
+  END LOOP;
+
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='public.pos_cash_entries'::regclass
       AND tgname='pos_cash_entries_check_refund_guard' AND tgenabled='O')
     OR NOT has_column_privilege('xmartmenu_runtime','public.pos_cash_entries','reverses_entry_id','INSERT')

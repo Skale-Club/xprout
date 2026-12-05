@@ -24,7 +24,7 @@ CREATE INDEX IF NOT EXISTS pos_cash_check_item_allocations_check_unit
   ON public.pos_cash_check_item_allocations (check_id,order_item_id,unit_number);
 
 ALTER TABLE public.pos_cash_check_item_allocations ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.pos_cash_check_item_allocations FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+REVOKE ALL ON public.pos_cash_check_item_allocations FROM PUBLIC, xmartmenu_runtime;
 GRANT SELECT ON public.pos_cash_check_item_allocations TO xmartmenu_runtime;
 DROP TRIGGER IF EXISTS pos_cash_check_item_allocations_append_only ON public.pos_cash_check_item_allocations;
 CREATE TRIGGER pos_cash_check_item_allocations_append_only
@@ -206,17 +206,26 @@ CREATE CONSTRAINT TRIGGER pos_cash_entries_check_item_split_reconcile AFTER INSE
 
 REVOKE ALL ON FUNCTION public.pos_check_item_split_units(uuid,uuid,uuid),
   public.record_pos_check_item_split(uuid,uuid,uuid,uuid,jsonb), public.lock_pos_check_item_collection(),
-  public.guard_pos_check_item_refund_amount(), public.reconcile_pos_check_item_split() FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+  public.guard_pos_check_item_refund_amount(), public.reconcile_pos_check_item_split() FROM PUBLIC, xmartmenu_runtime;
 GRANT EXECUTE ON FUNCTION public.pos_check_item_split_units(uuid,uuid,uuid),
   public.record_pos_check_item_split(uuid,uuid,uuid,uuid,jsonb) TO xmartmenu_runtime;
 
-DO $$ BEGIN
+DO $$
+DECLARE browser_role name;
+BEGIN
+  FOR browser_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON public.pos_cash_check_item_allocations FROM %I', browser_role);
+    EXECUTE format('REVOKE ALL ON FUNCTION public.pos_check_item_split_units(uuid,uuid,uuid),
+      public.record_pos_check_item_split(uuid,uuid,uuid,uuid,jsonb), public.lock_pos_check_item_collection(),
+      public.guard_pos_check_item_refund_amount(), public.reconcile_pos_check_item_split() FROM %I', browser_role);
+  END LOOP;
+
   IF NOT has_table_privilege('xmartmenu_runtime','public.pos_cash_check_item_allocations','SELECT')
     OR has_table_privilege('xmartmenu_runtime','public.pos_cash_check_item_allocations','INSERT,UPDATE,DELETE,TRUNCATE')
-    OR has_table_privilege('anon','public.pos_cash_check_item_allocations','SELECT,INSERT,UPDATE,DELETE')
-    OR has_table_privilege('authenticated','public.pos_cash_check_item_allocations','SELECT,INSERT,UPDATE,DELETE')
+    OR COALESCE(has_table_privilege(to_regrole('anon')::oid,'public.pos_cash_check_item_allocations','SELECT,INSERT,UPDATE,DELETE'), false)
+    OR COALESCE(has_table_privilege(to_regrole('authenticated')::oid,'public.pos_cash_check_item_allocations','SELECT,INSERT,UPDATE,DELETE'), false)
     OR NOT has_function_privilege('xmartmenu_runtime','public.record_pos_check_item_split(uuid,uuid,uuid,uuid,jsonb)','EXECUTE')
-    OR has_function_privilege('authenticated','public.record_pos_check_item_split(uuid,uuid,uuid,uuid,jsonb)','EXECUTE')
+    OR COALESCE(has_function_privilege(to_regrole('authenticated')::oid,'public.record_pos_check_item_split(uuid,uuid,uuid,uuid,jsonb)','EXECUTE'), false)
   THEN RAISE EXCEPTION 'Table check item allocation privileges are invalid'; END IF;
 END $$;
 

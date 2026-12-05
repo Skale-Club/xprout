@@ -245,24 +245,33 @@ CREATE TRIGGER pos_cash_entries_check_collect_guard BEFORE INSERT ON public.pos_
   FOR EACH ROW WHEN (NEW.kind='check_collect') EXECUTE FUNCTION public.guard_pos_check_cash_collection();
 
 ALTER TABLE public.pos_table_checks ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.pos_table_checks FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.pos_table_checks FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.guard_pos_table_check(), public.guard_pos_table_check_order(), public.guard_pos_check_cash_collection(),
   public.guard_pos_table_check_catalog(), public.pos_table_check_amounts(uuid,uuid,uuid),
-  public.move_pos_table_check(uuid,uuid,uuid,uuid,uuid,text) FROM PUBLIC, anon, authenticated;
+  public.move_pos_table_check(uuid,uuid,uuid,uuid,uuid,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.pos_table_check_amounts(uuid,uuid,uuid),
   public.move_pos_table_check(uuid,uuid,uuid,uuid,uuid,text) TO xmartmenu_runtime;
 GRANT SELECT, INSERT ON public.pos_table_checks TO xmartmenu_runtime;
 GRANT UPDATE (closed_at,closed_by) ON public.pos_table_checks TO xmartmenu_runtime;
 GRANT SELECT (pos_table_check_id), UPDATE (pos_table_check_id) ON public.orders TO xmartmenu_runtime;
 
-DO $$ BEGIN
+DO $$
+DECLARE browser_role name;
+BEGIN
+  FOR browser_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON public.pos_table_checks FROM %I', browser_role);
+    EXECUTE format('REVOKE ALL ON FUNCTION public.guard_pos_table_check(), public.guard_pos_table_check_order(), public.guard_pos_check_cash_collection(),
+      public.guard_pos_table_check_catalog(), public.pos_table_check_amounts(uuid,uuid,uuid),
+      public.move_pos_table_check(uuid,uuid,uuid,uuid,uuid,text) FROM %I', browser_role);
+  END LOOP;
+
   IF NOT has_column_privilege('xmartmenu_runtime','public.orders','pos_table_check_id','UPDATE')
     OR NOT has_column_privilege('xmartmenu_runtime','public.pos_cash_entries','table_check_id','INSERT')
     OR NOT has_column_privilege('xmartmenu_runtime','public.pos_table_checks','closed_at','UPDATE')
     OR NOT has_column_privilege('xmartmenu_runtime','public.pos_table_checks','token','SELECT')
     OR has_column_privilege('xmartmenu_runtime','public.pos_table_checks','token','UPDATE')
-    OR has_table_privilege('anon','public.pos_table_checks','SELECT,INSERT,UPDATE,DELETE')
-    OR has_table_privilege('authenticated','public.pos_table_checks','SELECT,INSERT,UPDATE,DELETE')
+    OR COALESCE(has_table_privilege(to_regrole('anon')::oid,'public.pos_table_checks','SELECT,INSERT,UPDATE,DELETE'), false)
+    OR COALESCE(has_table_privilege(to_regrole('authenticated')::oid,'public.pos_table_checks','SELECT,INSERT,UPDATE,DELETE'), false)
   THEN RAISE EXCEPTION 'Table check privileges are invalid'; END IF;
 END $$;
 COMMIT;

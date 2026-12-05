@@ -32,7 +32,7 @@ def make_bundle(root: Path, files: dict, tamper: str = None):
     (root / 'schema').mkdir(parents=True)
     digests = {}
     for name, text in files.items():
-        (root / 'schema' / name).write_text(text)
+        (root / 'schema' / name).write_bytes(text.encode())
         digests[name] = hashlib.sha256(text.encode()).hexdigest()
     if tamper:
         digests[tamper] = '0' * 64
@@ -224,6 +224,38 @@ UPDATE public.tenants SET business_kind='software' WHERE slug='real-restaurant';
         pg.sql("UPDATE public.tenant_settings SET facebook='https://facebook.com/example';", role='xmartmenu_runtime')
         bad = self.psql("SET ROLE xmartmenu_runtime; UPDATE public.brands SET apex_home_slug='other';", 'xmartmenu', check=False)
         self.assertNotEqual(bad.returncode, 0)
+
+    def test_pos_release_applies_without_supabase_roles(self):
+        self.assertEqual(self.psql(
+            "SELECT to_regrole('anon') IS NULL AND to_regrole('authenticated') IS NULL;"
+        ).stdout.decode().strip(), 't')
+        self.psql("""SET ROLE xmartmenu_owner;
+CREATE TABLE public.locations(id uuid PRIMARY KEY, tenant_id uuid NOT NULL REFERENCES public.tenants(id));
+CREATE TABLE public.restaurant_tables(id uuid PRIMARY KEY, tenant_id uuid NOT NULL REFERENCES public.tenants(id),
+  name text NOT NULL, is_active boolean NOT NULL DEFAULT true);
+CREATE TABLE public.orders(id uuid PRIMARY KEY, tenant_id uuid NOT NULL REFERENCES public.tenants(id),
+  location_id uuid REFERENCES public.locations(id), table_id uuid REFERENCES public.restaurant_tables(id),
+  currency text, status text, total numeric(12,2), payment_intent_id text, customer_id uuid,
+  order_type text, updated_at timestamptz);
+CREATE TABLE public.order_items(id uuid PRIMARY KEY, order_id uuid NOT NULL REFERENCES public.orders(id),
+  product_name text NOT NULL, quantity integer NOT NULL, unit_price numeric(12,2) NOT NULL);
+GRANT SELECT ON public.locations, public.restaurant_tables, public.orders, public.order_items TO xmartmenu_runtime;
+GRANT UPDATE (status, payment_intent_id) ON public.orders TO xmartmenu_runtime;""", 'xmartmenu')
+        files = {
+            path.name: path.read_text()
+            for path in (REPO / 'docs/owned-schema').glob('20261204*.sql')
+        }
+        self.assertEqual(len(files), 10)
+        bundle = ops.load_bundle(make_bundle(self.tmp / 'pos', files))
+        pg = ops.Pg(self.cfg)
+        operator = ops.Operator(self.cfg, pg, bundle, 'pos1')
+        self.assertEqual(operator.apply(), 0)
+        self.assertEqual(operator.statuses(), [(name, 'applied') for name in sorted(files)])
+        self.assertEqual(pg.sql("""SELECT to_regrole('anon') IS NULL AND to_regrole('authenticated') IS NULL
+            AND has_table_privilege('xmartmenu_runtime', 'public.pos_cash_entries', 'SELECT')
+            AND has_table_privilege('xmartmenu_runtime', 'public.pos_terminal_attempts', 'SELECT')
+            AND has_table_privilege('xmartmenu_runtime', 'public.pos_pix_attempts', 'SELECT');"""), 't')
+        self.assertEqual(ops.Operator(self.cfg, pg, bundle, 'pos2').apply(), 0)
 
     def test_real_size_file_adds_columns_and_the_ar_source_once(self):
         pg = ops.Pg(self.cfg)
