@@ -1,6 +1,6 @@
 # Google Play reviewer access
 
-The Google Play reviewer enters through **Google Play reviewer sign-in** on the Xprout sign-in screen, or opens `/auth/play-review` on the canonical identity origin. The credentials open a sample restaurant with the ordinary merchant dashboard, menu editor, table management, waiter ordering, kitchen display, and order history. The sample restaurant has a complimentary active Menu + Payments entitlement and accepts sample cash orders.
+The Google Play reviewer opens the dedicated [review sign-in](https://xprout.app/auth/play-review) on the canonical identity origin. The credentials open a sample restaurant with the ordinary merchant dashboard, menu editor, table management, waiter ordering, kitchen display, and order history. The sample restaurant has a complimentary active Menu + Payments entitlement and accepts sample cash orders.
 
 The reviewer Firebase credential differs from the mailbox password. Store the application password in the release credential vault and share it only through Play Console. The app receives a signed Firebase ID token. The server verifies the isolated project, exact provider UID and verified email, then checks the same user with Firebase's account lookup before issuing and reading the native session.
 

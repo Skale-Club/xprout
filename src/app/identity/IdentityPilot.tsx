@@ -11,7 +11,6 @@ import { isDefaultPlatformLogo, platformLogoUrl } from '@/lib/platform-brand'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { googleProof, phoneProof, type IdentityWebConfig } from '@/lib/auth/identity-browser'
 import { requireLoginAuthority } from '@/lib/auth/browser-login-authority'
-import { playReviewCopy } from '@/app/auth/play-review/copy'
 import { completeOwnedLogin, ownedLoginDestination, OwnedLoginError } from '@/lib/auth/browser-owned-login'
 import Link from 'next/link'
 import { ArrowRight, Check, ChevronLeft } from 'lucide-react'
@@ -54,14 +53,13 @@ function googleEmail(token: string): string {
   } catch { return 'this Google account' }
 }
 
-export default function IdentityPilot({ config, continueToApp = false, existingAccountLink = false, next = '/',customerFlow = false,linkCurrentAccount = false,staffAccess,embedded = false,brand = null, platformBrand, playReviewAvailable = false, playMode = false }: {
+export default function IdentityPilot({ config, continueToApp = false, existingAccountLink = false, next = '/',customerFlow = false,linkCurrentAccount = false,staffAccess,embedded = false,brand = null, platformBrand, playMode = false }: {
   config: IdentityWebConfig; continueToApp?: boolean; existingAccountLink?: boolean; next?: string; customerFlow?: boolean; linkCurrentAccount?: boolean; staffAccess?: {kind:'invite'|'recovery';code:string}
   /** Inside the menu's sign-in popup (a same-origin frame): no full-screen page, no card border; the popup is the card. */
   embedded?: boolean
   /** The restaurant the guest signs in from (embedded customer sign-in): its look, country and language. */
   brand?: GuestBrand | null
   platformBrand?: PublicPlatformBrand
-  playReviewAvailable?: boolean
   playMode?: boolean
 }) {
   const { t, href: platformHref, locale } = usePublicLocale()
@@ -383,6 +381,8 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
     </main>
   }
 
+  const standalonePlatformLogin = continueToApp && !customerFlow && !staffAccess && !existingAccountLink && !linkCurrentAccount
+
   return <main className={tenantLinkBrand ? 'bg-white text-zinc-950' : embedded ? 'platform-dark bg-zinc-950 text-platform-ivory' : 'platform-dark grid min-h-screen place-items-center bg-zinc-950 px-5 py-10 text-platform-ivory'}
     style={tenantLinkBrand ? { '--primary': tenantLinkBrand.primaryColor, '--primary-foreground': computePrimaryForeground(tenantLinkBrand.primaryColor), '--tenant-link-focus': tenantLinkFocus } as React.CSSProperties : undefined}>
     {tenantLinkBrand ? <>
@@ -396,8 +396,8 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
       {!tenantLinkBrand && !brand && !embedded ? <GradientTopLine glow={false} /> : null}
       {!tenantLinkBrand ? <>
       {platformBrand ? <PartnerSignature brand={platformBrand} className="mb-6" /> : <PlatformSignature tone="ivory" className="mb-6" />}
-      <h1 id="identity-title" className="text-2xl font-bold tracking-tight">{existingAccountLink ? t("Link your existing account") : t("Sign in with your phone")}</h1>
-      <p className="mt-2 text-sm leading-6 text-zinc-400">{existingAccountLink ? t("Prove your previous account, then verify a phone number or Google account. Your company access stays unchanged.") : t("Verify your number by SMS, or continue with Google.")}</p>
+      <h1 id="identity-title" className="text-2xl font-bold tracking-tight">{existingAccountLink ? t("Link your existing account") : standalonePlatformLogin ? t("Sign in") : t("Sign in with your phone")}</h1>
+      {!standalonePlatformLogin ? <p className="mt-2 text-sm leading-6 text-zinc-400">{existingAccountLink ? t("Prove your previous account, then verify a phone number or Google account. Your company access stays unchanged.") : t("Verify your number by SMS, or continue with Google.")}</p> : null}
       </> : null}
       {error ? <p role="alert" className={tenantLinkBrand ? 'mt-5 text-sm leading-6 text-red-800' : 'mt-5 text-sm leading-6 text-red-300'}>{t(error)}</p> : null}
       {message ? <p role="status" className={tenantLinkBrand ? 'mt-5 text-sm leading-6 text-emerald-800' : 'mt-5 text-sm leading-6 text-emerald-300'}>{t(message)}</p> : null}
@@ -448,7 +448,7 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
         if (linkCurrentAccount && link) { setConfirmLink({ token, email: googleEmail(token) }); return }
         await complete(token)
       })}>{t("Continue with Google")}</button>
-      {continueToApp && !customerFlow && !staffAccess && !existingAccountLink && !linkCurrentAccount && !signedIn
+      {standalonePlatformLogin && !signedIn
         ? <SignInTerms language={locale} className="mt-4 text-xs leading-5 text-zinc-300" /> : null}
       {confirmLink ? <div role="alertdialog" aria-label={t("Confirm Google account")} className="mt-4 space-y-3 rounded-2xl border border-white/15 p-4">
         <p className="text-sm leading-6">{t("Link")}  <strong>{confirmLink.email}</strong>  {t("to your account? Only continue if this is your own Google account.")}</p>
@@ -457,12 +457,10 @@ export default function IdentityPilot({ config, continueToApp = false, existingA
       </div> : null}
       {!staffAccess && !existingAccountLink && (!continueToApp || signedIn) ? <label className="mt-6 flex items-start gap-3 text-sm leading-5 text-zinc-400">
         <input className="mt-1 accent-primary" type="checkbox" checked={link} onChange={event => setLink(event.target.checked)} disabled={busy} />{t("Link this sign-in method to my existing signed-in account")}</label> : null}
-      {!staffAccess && continueToApp && !existingAccountLink ? <Link className="mt-6 block text-sm font-semibold text-zinc-300 underline underline-offset-4" href={href(`/auth/login?action=existing-account-link${customerFlow ? `&flow=customer&from=${encodeURIComponent(next)}${embedded ? '&embed=1' : ''}` : ''}`)}>{t("Have an account with e-mail and password? Enter it once to add your phone")}</Link> : null}
-      {playReviewAvailable && !signedIn && !staffAccess && !existingAccountLink && !linkCurrentAccount ? <Link
-        className="mt-4 block text-sm font-semibold text-zinc-300 underline underline-offset-4" href={href('/auth/play-review')}>{playReviewCopy[locale].title}</Link> : null}
+      {!standalonePlatformLogin && !staffAccess && continueToApp && !existingAccountLink ? <Link className="mt-6 block text-sm font-semibold text-zinc-300 underline underline-offset-4" href={href(`/auth/login?action=existing-account-link${customerFlow ? `&flow=customer&from=${encodeURIComponent(next)}${embedded ? '&embed=1' : ''}` : ''}`)}>{t("Have an account with e-mail and password? Enter it once to add your phone")}</Link> : null}
       {continueToApp && linkCurrentAccount ? <Link className="mt-4 block text-sm font-semibold text-zinc-300 underline underline-offset-4"
         href={href(`/auth/login?flow=customer&from=${encodeURIComponent(`/identity?action=link&flow=customer&from=${encodeURIComponent(next)}`)}`)}>{t("Sign in again before linking if your current sign-in is no longer recent")}</Link> : null}
-      {continueToApp ? <p className={`mt-4 text-xs leading-5 ${tenantLinkBrand ? 'text-zinc-600' : 'text-zinc-400'}`}>{t("If your account requires recovery or no longer has access to its previous sign-in, contact support for reviewed recovery.")}</p> : null}
+      {continueToApp && !standalonePlatformLogin ? <p className={`mt-4 text-xs leading-5 ${tenantLinkBrand ? 'text-zinc-600' : 'text-zinc-400'}`}>{t("If your account requires recovery or no longer has access to its previous sign-in, contact support for reviewed recovery.")}</p> : null}
       {signedIn ? <div className="mt-6 space-y-3 border-t border-white/10 pt-5">
         {continueToApp && !staffAccess ? <button className={button} disabled={busy} onClick={() => void run(continueToDashboard)}>{t("Continue to your account")}</button> : null}
         <button className={`w-full text-sm font-semibold disabled:opacity-50 ${tenantLinkBrand ? 'text-zinc-700 hover:text-zinc-950' : 'text-zinc-300 hover:text-platform-ivory'}`} disabled={busy} onClick={() => void run(async () => { await post('logout', {}); setSignedIn(false); setMessage('You are signed out.') })}>{t("Sign out")}</button>
