@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises'
 import pg from 'pg'
 import { assertOrderRpcCompatibility, assertUnambiguousOrderOptionPricing, OwnedOrderRepository, type OrderPriceGroup, type OrderQuery } from '../../src/lib/data/orders'
 import { createOrdersPool, orderTransaction } from '../../src/lib/data/orders-runtime'
+import { KDS_WORK_LIMIT, KDS_WORK_LIMIT_MESSAGE } from '../../src/lib/orders/kds-order-list'
 import { CustomerPanelRepository } from '../../src/lib/data/customer-panel'
 import type { OwnedCustomer } from '../../src/lib/auth/owned-customer'
 
@@ -182,14 +183,38 @@ test('tenant references, forged customer authority and inactive products stop be
   await admin.query('UPDATE public.products SET is_available=true WHERE id=$1',[product])
 })
 
-test('KDS projects tenant-only recent orders/items and does not expose new internal columns', async () => {
+test('KDS keeps old open work alongside bounded recent history without exposing internal columns', async () => {
   const created = await create()
-  await admin.query('INSERT INTO public.orders(tenant_id,customer_name,customer_phone,status,total,created_at) VALUES($1,\'Other\',\'fixture\',\'pending\',99,now()),($2,\'Old\',\'fixture\',\'pending\',99,now()-interval \'3 days\')',[b,a])
+  await admin.query(`ALTER TABLE public.tenant_settings ADD COLUMN scheduled_orders_enabled boolean;
+    ALTER TABLE public.products ADD COLUMN min_notice_minutes integer;
+    ALTER TABLE public.orders ADD COLUMN scheduled_for timestamptz`)
+  const scheduled = await admin.query(`INSERT INTO public.orders(tenant_id,customer_name,customer_phone,status,total,created_at,scheduled_for)
+    VALUES($1,'Other','fixture','pending',99,now(),null),
+      ($2,'Old scheduled','fixture','paid',99,now()-interval '3 days',now()+interval '1 day'),
+      ($2,'Old complete','fixture','done',99,now()-interval '3 days',null)
+    RETURNING id,scheduled_for`, [b,a])
+  const history = await admin.query(`INSERT INTO public.orders(tenant_id,customer_name,customer_phone,status,total,created_at)
+    SELECT $1,'Recent done','fixture','done',99,now() FROM generate_series(1,501) RETURNING id`, [a])
   const found = await run(false,r => r.list(context,new Date(Date.now()-48*3600000).toISOString()))
   assert.ok(found.data.some(o => o.id===created.id))
+  const oldWork = found.data.find(o => o.id===scheduled.rows[1].id)
+  assert.ok(oldWork?.scheduled_for)
+  assert.equal(Date.parse(oldWork.scheduled_for), scheduled.rows[1].scheduled_for.getTime())
+  assert.equal(found.data.some(o => o.id===scheduled.rows[2].id), false)
+  const historyIds = found.data.filter(o => o.customer_name === 'Recent done').map(o => o.id)
+  assert.deepEqual(historyIds, history.rows.map(o => o.id).sort().reverse().slice(0, 500))
   assert.ok(found.data.every(o => o.tenant_id===a && !Object.hasOwn(o,'private_marker') && !Object.hasOwn(o,'idempotency_key')))
   assert.ok(found.data.every(o => o.order_items.every(i => !Object.hasOwn(i,'private_marker'))))
   await assert.rejects(run(false,r => r.list({ tenantId:a,role:'customer' },new Date().toISOString())),{ status:403 })
+})
+
+test('KDS reports how to recover when outstanding work exceeds the operational limit', async () => {
+  await run(true, async (repository, query) => {
+    await query(`INSERT INTO public.orders(tenant_id,customer_name,customer_phone,status,total,created_at)
+      SELECT $1,'Overflow fixture','fixture','pending',99,now()-interval '3 days' FROM generate_series(1,$2)`, [a, KDS_WORK_LIMIT + 1])
+    await assert.rejects(repository.list(context), { status: 503, message: KDS_WORK_LIMIT_MESSAGE })
+    await query("DELETE FROM public.orders WHERE tenant_id=$1 AND customer_name='Overflow fixture'", [a])
+  })
 })
 
 test('KDS SSR bootstrap reads orders, item details, thresholds, active locations and plan capability in one owned snapshot', async () => {

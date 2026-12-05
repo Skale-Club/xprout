@@ -32,7 +32,7 @@ export function menuCacheTags(slug: string): string[] {
 
 /** Cache key parts for a restaurant + section; the same input always hits the same entry. */
 export function menuCacheKey(slug: string, menuSlug: string | undefined): string[] {
-  return ['public-menu', 'v1', slug.toLowerCase(), menuSlug?.toLowerCase() ?? '']
+  return ['public-menu', 'v3', slug.toLowerCase(), menuSlug?.toLowerCase() ?? '']
 }
 
 /** TTL in seconds from the environment; 0 means "do not cache". */

@@ -1,6 +1,8 @@
 import Link from 'next/link'
 import { Building2, MapPin, Phone, Clock } from 'lucide-react'
 import { phoneLabel } from './showcase'
+import { withTableContext } from '@/lib/menu/table-context'
+import type { LocalNavigationLink } from '@/lib/menu/local-navigation'
 
 interface BranchLocation {
   id: string
@@ -17,11 +19,20 @@ interface Props {
   tenantSlug: string
   locations: BranchLocation[]
   initialView?: 'list' | 'feed'
+  initialLanguage?: string
   canonicalBaseUrl?: string
-  navigationLinks?: ReadonlyArray<{ title: string; href: string }>
+  navigationLinks?: ReadonlyArray<LocalNavigationLink>
+  tableId?: string
+  tableLocationId?: string
 }
 
-export default function BranchPicker({ tenantName, tenantSlug, locations, initialView = 'list', canonicalBaseUrl, navigationLinks = [] }: Props) {
+export default function BranchPicker({ tenantName, tenantSlug, locations, initialView, initialLanguage, canonicalBaseUrl, navigationLinks = [], tableId, tableLocationId }: Props) {
+  const baseUrl = (canonicalBaseUrl ?? `/${tenantSlug}`).replace(/\/$/, '')
+  const preferences = new URLSearchParams()
+  if (initialView) preferences.set('view', initialView)
+  if (initialLanguage) preferences.set('lang', initialLanguage)
+  const query = preferences.toString()
+  const links = navigationLinks.filter(link => link.kind !== 'menu' || !tableId || tableLocationId)
   return (
     <div className="min-h-screen bg-zinc-50 flex flex-col items-center justify-start py-16 px-4">
       <div className="w-full max-w-2xl">
@@ -37,7 +48,7 @@ export default function BranchPicker({ tenantName, tenantSlug, locations, initia
           {locations.map(loc => (
             <Link
               key={loc.id}
-              href={`${canonicalBaseUrl ?? `/${tenantSlug}`}/${loc.slug}${initialView === 'feed' ? '?view=feed' : ''}`}
+              href={withTableContext(`${baseUrl}/${loc.slug}${query ? `?${query}` : ''}`, tableId)}
               className="group flex items-center gap-5 bg-white border border-zinc-100 rounded-[1.25rem] p-6 shadow-sm hover:border-primary hover:shadow-lg hover:shadow-primary/5 transition-all duration-200"
             >
               <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center shrink-0 group-hover:bg-primary transition-colors duration-200">
@@ -76,8 +87,8 @@ export default function BranchPicker({ tenantName, tenantSlug, locations, initia
             </Link>
           ))}
         </div>
-        {navigationLinks.length > 0 && <nav aria-label="Restaurant pages" className="mt-8 flex flex-wrap gap-4 text-sm">
-          {navigationLinks.map(link => <a key={link.href} href={link.href} className="underline-offset-4 hover:underline">{link.title}</a>)}
+        {links.length > 0 && <nav aria-label="Restaurant pages" className="mt-8 flex flex-wrap gap-4 text-sm">
+          {links.map(link => <a key={link.href} href={link.kind ? withTableContext(link.href, tableId, tableLocationId) : link.href} className="underline-offset-4 hover:underline">{link.title}</a>)}
         </nav>}
       </div>
     </div>

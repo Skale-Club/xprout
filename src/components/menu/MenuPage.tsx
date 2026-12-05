@@ -6,6 +6,7 @@ import { googleReviewLink } from '@/lib/site/review-link'
 import dynamic from 'next/dynamic'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { idempotencyKeyFor, type IdempotencySlot } from '@/lib/orders/idempotency-client'
+import { cashCurrencyDigits } from '@/lib/orders/cash-money'
 import { checkoutFieldsFrom, isPlausibleEmail } from '@/lib/orders/checkout-fields'
 import { useRouter } from 'next/navigation'
 import Image from 'next/image'
@@ -20,6 +21,8 @@ import type { GroupWithOptions } from '@/app/(admin)/menu/products/[id]/page'
 import { type CartItem, type CartAddedVia, type CartEditorState, buildCartKey, getProductImages, isProductVisibleInFeed, summarizeOptions } from './menu-utils'
 import { arOrderSummary, dishQuantity, lineToDecrement } from './ar-cart'
 import { getGuestCopy } from './guest-copy'
+import { guestTableCheckCopy } from './table-check-copy'
+import { digestCheckoutCart, useTableCheckInvite } from './use-table-check-invite'
 import WaiterCallButtons from './WaiterCallButtons'
 import { fill, formatMoney, formatWeekday, getMenuCopy, localeFor, matchDeviceLanguage } from './menu-i18n'
 import { computeOpenState, resolveTimeZone } from '@/lib/chat-context'
@@ -62,6 +65,7 @@ import {
 import BottomSheet from '@/components/ui/BottomSheet'
 import LanguagePicker from './LanguagePicker'
 import { findDishByParam, readDishParam, withDishParam } from '@/lib/menu/dish-link'
+import { withTableContext } from '@/lib/menu/table-context'
 import { dishFeature } from '@/lib/menu/dish-tags'
 import DishFeaturePill from './DishFeaturePill'
 import { ui } from './menu-ui'
@@ -156,6 +160,8 @@ interface Props {
   table?: { id: string; name: string } | null
   /** The table this link belongs to, when the restaurant serves at the table: guests can call a waiter or ask for the bill. */
   waiterCallTable?: { id: string; name: string } | null
+  /** The active branch selected for this tenant-scoped table visit. */
+  tableLocation?: { id: string; name: string } | null
   /**
    * A dish page (/<slug>/<menu>/<dish>): its content, rendered on the server, takes the place of the
    * dish list, inside the menu's own header, footer, order bar, cart and checkout. Its h1 is the
@@ -183,7 +189,7 @@ export default function MenuPage(props: Props) {
   </MerchantVisibilityGate>
 }
 
-function MenuContents({ tenant, categories: baseCategories, products: baseProducts, menu = null, location = null, initialLanguage, initialView, footerBrand = BRAND_NAME, reportable = true, pageLinks = [], navigationLinks = [], canonicalBaseUrl, publicNap, optionGroupsByProductId: baseOptionGroups = {}, productIngredientsByProductId = {}, deliveryZones = [], productMediaByProductId = {}, productArModelByProductId = {}, chatAddonEnabled = false, chatAddonAudioEnabled = false, chatAddonTextEnabled = true, chatAddonSuggestionsEnabled = true, chatAddonHistoryEnabled = true, capabilities = NO_CAPABILITIES, table = null, waiterCallTable = null, dishPage }: Props) {
+function MenuContents({ tenant, categories: baseCategories, products: baseProducts, menu = null, location = null, initialLanguage, initialView, footerBrand = BRAND_NAME, reportable = true, pageLinks = [], navigationLinks = [], canonicalBaseUrl, dishDiscoveryEnabled = true, publicNap, optionGroupsByProductId: baseOptionGroups = {}, productIngredientsByProductId = {}, deliveryZones = [], productMediaByProductId = {}, productArModelByProductId = {}, chatAddonEnabled = false, chatAddonAudioEnabled = false, chatAddonTextEnabled = true, chatAddonSuggestionsEnabled = true, chatAddonHistoryEnabled = true, capabilities = NO_CAPABILITIES, table = null, waiterCallTable = null, tableLocation = null, dishPage }: Props) {
   const router = useRouter()
   const onDishPage = dishPage !== undefined && dishPage !== null
   const [feedPreview, setFeedPreview] = useState(false)
@@ -213,6 +219,13 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const directOrdersEnabled = capabilities.guestOrdering
   const ingredientCustomizationEnabled = capabilities.ingredientCustomization
   const orderingTable = directOrdersEnabled ? table : null
+  const locationId = (tableLocation ?? location)?.id ?? null
+  const tableLinkId = (orderingTable ?? waiterCallTable)?.id
+  const tableCheck = useTableCheckInvite(tenant.id, capabilities.dineIn ? orderingTable?.id : undefined)
+  const [orderOnTableCheck, setOrderOnTableCheck] = useState(false)
+  const [confirmedOrderTotal, setConfirmedOrderTotal] = useState<number | null>(null)
+  const [recoveredSeparateCart, setRecoveredSeparateCart] = useState(false)
+  const menuLink = (href: string) => withTableContext(href, tableLinkId, tableLocation?.id)
   const atTable = !!orderingTable
   // A table link means the guest is eating here: the order goes to that table.
   const defaultOrderType: string = defaultOrderTypeFor(capabilities, atTable)
@@ -222,6 +235,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
   const [selectedProductSource, setSelectedProductSource] = useState<'grid' | 'featured' | 'detail' | 'cart' | 'feed' | 'upsell'>('detail')
   const [selectedLanguage, setSelectedLanguage] = useState(initialLanguage ?? menu?.language ?? 'en')
+  const tableCheckCopy = guestTableCheckCopy(selectedLanguage)
   // Dish content in the guest's language (falls back to the base text). Each
   // localized item keeps `base_name`, which is what orders send the kitchen.
   const baseLanguage = menu?.language ?? null
@@ -270,6 +284,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const [analyticsDebug, setAnalyticsDebug] = useState(false)
   const categoryRefs = useRef<Record<string, HTMLElement | null>>({})
   const orderAttemptRef = useRef<IdempotencySlot | null>(null)
+  const sendingOrder = useRef(false)
   const categoryButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const categoryFilterRef = useRef<HTMLDivElement | null>(null)
 
@@ -536,7 +551,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   }
 
   async function submitOrder() {
-    if (!directOrdersEnabled) return
+    if (!directOrdersEnabled || sendingOrder.current) return
     // The phone is always required; the name and the receipt email as the restaurant set them.
     if (!customerPhone.trim()) {
       setOrderError(copy.errPhone)
@@ -559,6 +574,9 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       return
     }
 
+    const pendingRound = tableCheck.pendingAttempt()
+    const sharedToken = pendingRound?.token ?? tableCheck.tokenForSubmit()
+    sendingOrder.current = true
     setSubmittingOrder(true)
     setOrderError(null)
 
@@ -573,14 +591,15 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       ...orderFields,
       ...(taxPromoReady && promo ? { promo_code: promo.code } : {}),
       ...(loyaltyOn && useReward && !promo ? { use_loyalty_reward: true } : {}),
-      ...(scheduling && scheduledFor != null ? { scheduled_for: new Date(scheduledFor).toISOString() } : {}),
+      ...(!sharedToken && scheduling && scheduledFor != null ? { scheduled_for: new Date(scheduledFor).toISOString() } : {}),
       // An address that is not plausible is left out rather than blocking the order.
       ...(receiptEmail ? { customer_email: receiptEmail } : {}),
       customer_language: selectedLanguage,
       marketing_sms_opt_in: contact.smsOptIn,
       marketing_email_opt_in: contact.emailOptIn && !!receiptEmail,
-      location_id: location?.id ?? null,
+      location_id: locationId,
       table_id: orderingTable ? orderingTable.id : undefined,
+      ...(sharedToken ? { table_check_token: sharedToken } : {}),
       menu_id: menu?.id ?? null,
       analytics_session_id: analyticsTracker?.sessionId ?? null,
       items: cart.map(item => ({
@@ -598,43 +617,80 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
     orderAttemptRef.current = idempotencyKeyFor(orderAttemptRef.current, orderPayload)
 
     try {
-      const response = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': orderAttemptRef.current.key },
-        body: JSON.stringify(orderPayload),
-      })
-
-      const data = await response.json()
-
-      if (!response.ok) {
-        if (data?.code === 'promo_invalid') {
-          setPromo(null)
-          throw new Error(copy.promoInvalid)
-        }
-        if (data?.code === 'schedule_invalid' && typeof data.error === 'string') throw new Error(data.error)
-        throw new Error(copy.errSubmit)
+      const cartDigest = sharedToken ? await digestCheckoutCart(cart).catch(() => null) : null
+      let accepted: { id: string; total: number; on_table_check?: boolean; requires_payment?: boolean } | null = null
+      if (pendingRound) {
+        const recovered = await tableCheck.findAttempt(pendingRound).catch(() => { throw new Error(tableCheckCopy.recovery) })
+        if (recovered) accepted = { ...recovered, on_table_check: true }
       }
+      let wasRecovered = Boolean(accepted)
+      if (!accepted) {
+        const attemptKey = pendingRound?.attemptKey ?? orderAttemptRef.current.key
+        if (sharedToken) tableCheck.rememberAttempt(sharedToken, attemptKey, pendingRound?.cartDigest ?? cartDigest)
+        const response = await fetch('/api/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attemptKey },
+          body: JSON.stringify(orderPayload),
+          ...(sharedToken ? { signal: AbortSignal.timeout(20_000) } : {}),
+        })
+        const result = await response.json()
+        if (!response.ok) {
+          if (sharedToken && response.status < 500) {
+            if (response.status === 409 && pendingRound) {
+              const recovered = await tableCheck.findAttempt(pendingRound).catch(() => { throw new Error(tableCheckCopy.recovery) })
+              if (recovered) {
+                accepted = { ...recovered, on_table_check: true }
+                wasRecovered = true
+              }
+            }
+            if (!accepted && !pendingRound) tableCheck.clearAttempt()
+          }
+          if (!accepted) {
+            if (result?.code === 'promo_invalid') {
+              setPromo(null)
+              throw new Error(copy.promoInvalid)
+            }
+            if (result?.code === 'schedule_invalid' && typeof result.error === 'string') throw new Error(result.error)
+            if (result?.code === 'table_check_unavailable') {
+              tableCheck.clearAttempt()
+              tableCheck.refresh()
+              throw new Error(tableCheckCopy.expired)
+            }
+            throw new Error(copy.errSubmit)
+          }
+        } else if (typeof result.id === 'string' && typeof result.total === 'number') {
+          accepted = result
+        }
+      }
+      if (!accepted) throw new Error(copy.errSubmit)
       // Placed: an identical cart later is a new order.
       orderAttemptRef.current = null
+      if (sharedToken) tableCheck.clearAttempt()
 
       // Customer (QR / public-menu) orders that require online payment skip the
       // "order placed" screen and go straight to the Stripe checkout. The order
       // already exists in 'awaiting_payment' and only reaches the kitchen once
       // the payment webhook flips it to 'paid'.
-      if (data.requires_payment) {
+      if (accepted.requires_payment) {
         // The order now exists (awaiting payment): the cart and the form are
         // spent, so coming back to the menu must not offer them again.
         removeStored(browserStorage('local'), cartKey)
         removeStored(browserStorage('session'), screenKey)
         setCart([])
-        router.push(`/checkout/${data.id}`)
+        router.push(`/checkout/${accepted.id}`)
         return
       }
 
-      setConfirmedCart([...cart])
-      setConfirmedScheduledFor(scheduling ? scheduledFor : null)
-      setOrderId(data.id)
+      setConfirmedCart(wasRecovered ? [] : [...cart])
+      setConfirmedOrderTotal(accepted.total)
+      setOrderOnTableCheck(accepted.on_table_check === true)
+      const keepCart = wasRecovered && (!cartDigest || pendingRound?.cartDigest !== cartDigest)
+      setRecoveredSeparateCart(keepCart)
+      if (accepted.on_table_check === true) tableCheck.refresh()
+      setConfirmedScheduledFor(scheduling && !sharedToken ? scheduledFor : null)
+      setOrderId(accepted.id)
       setOrderSuccess(true)
+      if (keepCart) return
       setCart([])
       setCustomerName('')
       setCustomerPhone('')
@@ -651,6 +707,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
     } catch (error) {
       setOrderError(error instanceof Error && error.message ? error.message : copy.errSubmit)
     } finally {
+      sendingOrder.current = false
       setSubmittingOrder(false)
     }
   }
@@ -671,7 +728,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
     const tracker = new MenuAnalyticsTracker({
       tenantId: tenant.id,
       menuId: menu.id,
-      locationId: location?.id ?? null,
+      locationId,
       language: initialLanguage ?? menu.language,
       isTest,
     })
@@ -684,7 +741,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
       tracker.destroy()
       setAnalyticsTracker(current => current === tracker ? null : current)
     }
-  }, [tenant.id, menu?.id, menu?.language, location?.id, initialLanguage, analyticsEnabled])
+  }, [tenant.id, menu?.id, menu?.language, locationId, initialLanguage, analyticsEnabled])
 
   useEffect(() => {
     if (!analyticsTracker || !selectedProduct) return
@@ -1106,8 +1163,8 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
   const restaurantHome = (() => { try { return canonicalBaseUrl ? new URL(canonicalBaseUrl).pathname || '/' : `/${tenant.slug}` } catch { return `/${tenant.slug}` } })()
   // Each public dish card is a real link to its dish page (crawlable), opened here as the dish window.
   // The slug comes from the base name: a translated name ("Bolinhos de Bacalhau") is not the page's address.
-  const dishHref = (product: Product) => !feedPreview && canonicalBaseUrl && menu?.slug && menu.is_private === false && isIndexableDish(product)
-    ? `${canonicalBaseUrl.replace(/\/$/, '')}/${menu.slug}/${dishSlug({ id: product.id, name: baseName(product) })}` : undefined
+  const dishHref = (product: Product) => dishDiscoveryEnabled && !feedPreview && canonicalBaseUrl && menu?.slug && menu.is_private === false && isIndexableDish(product)
+    ? menuLink(`${canonicalBaseUrl.replace(/\/$/, '')}/${menu.slug}/${dishSlug({ id: product.id, name: baseName(product) })}`) : undefined
   const menusLabel = ({ en: 'Menus', pt: 'Cardápios', es: 'Cartas' } as Record<string, string>)[selectedLanguage.split('-')[0]] ?? 'Menus'
 
   // The order as a dish page's DishCartButton sees it: the plain dish goes straight in, like the
@@ -1173,7 +1230,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
 
         <div className="mx-auto max-w-5xl px-5 sm:px-8">
           {/* The logo and the name go back to the restaurant's home. */}
-          <a href={restaurantHome} aria-label={tenant.name} className="relative -mt-9 block size-[72px] overflow-hidden rounded-2xl bg-white shadow-card ring-1 ring-black/5 transition-[scale] active:scale-95 sm:-mt-12 sm:size-24">
+          <a href={menuLink(restaurantHome)} aria-label={tenant.name} className="relative -mt-9 block size-[72px] overflow-hidden rounded-2xl bg-white shadow-card ring-1 ring-black/5 transition-[scale] active:scale-95 sm:-mt-12 sm:size-24">
             {settings?.logo_url ? (
               <DeliveryImage src={settings.logo_url} alt="" fill priority sizes="96px" className="object-contain p-2" />
             ) : (
@@ -1183,7 +1240,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           {(() => {
             // On a dish page the dish is the page's h1; the restaurant keeps the same look.
             const Name = onDishPage ? 'p' : 'h1'
-            return <Name className="mt-3 text-[26px] font-bold leading-tight tracking-tight text-zinc-900 sm:text-[32px]"><a href={restaurantHome} className="hover:underline hover:decoration-2 hover:underline-offset-4">{tenant.name}</a></Name>
+            return <Name className="mt-3 text-[26px] font-bold leading-tight tracking-tight text-zinc-900 sm:text-[32px]"><a href={menuLink(restaurantHome)} className="hover:underline hover:decoration-2 hover:underline-offset-4">{tenant.name}</a></Name>
           })()}
           {(contextParts.length > 0 || openLabel || hasHours) && (
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-zinc-500">
@@ -1221,6 +1278,23 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
               )}
             </div>
           )}
+          {tableCheck.invite && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-zinc-700">
+              <p role="status">
+                {tableCheck.invite.expired ? tableCheckCopy.expired : tableCheck.invite.balance
+                  ? <>{tableCheckCopy.due} <strong className="tabular-nums">{formatMoney(
+                    tableCheck.invite.balance.dueMinor / 10 ** cashCurrencyDigits(tableCheck.invite.balance.currency),
+                    tableCheck.invite.balance.currency, selectedLanguage,
+                  )}</strong></>
+                  : tableCheckCopy.joined}
+              </p>
+              {tableCheck.invite.expired && (
+                <button type="button" className="min-h-11 font-semibold underline underline-offset-2" onClick={tableCheck.leave}>
+                  {tableCheckCopy.leave}
+                </button>
+              )}
+            </div>
+          )}
           {settings?.tagline && (
             <p className="mt-2 max-w-xl text-[15px] leading-relaxed text-zinc-600">{settings.tagline}</p>
           )}
@@ -1230,7 +1304,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
                 {menuLinks.map(link => {
                   const current = link.title === menu?.name
                   return <li key={link.href}>
-                    <a href={link.href} aria-current={current ? 'page' : undefined}
+                    <a href={menuLink(link.href)} aria-current={current ? 'page' : undefined}
                       className={`inline-flex h-10 items-center whitespace-nowrap rounded-full px-4 text-[14px] font-semibold transition-[background-color,box-shadow,scale] active:scale-[0.97] ${current ? 'shadow-[0_2px_8px_rgb(0_0_0/0.12)]' : 'bg-white text-zinc-800 shadow-[0_1px_4px_rgb(0_0_0/0.08)] ring-1 ring-black/[0.06] hover:bg-zinc-50'}`}
                       style={current ? { backgroundColor: primaryColor, color: onPrimary } : undefined}>
                       {link.title}
@@ -1575,7 +1649,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
               {(pageLinks.length > 0 || footerNav.length > 0) && (
                 <nav aria-label={copy.pagesMore} className="mt-6 px-1">
                   <ul className="flex flex-wrap gap-x-5 gap-y-2 text-[15px] font-medium">
-                    {footerNav.map(link => <li key={link.href}><a href={link.href} className="text-zinc-700 underline-offset-2 hover:text-zinc-900 hover:underline">{link.title}</a></li>)}
+                    {footerNav.map(link => <li key={link.href}><a href={link.kind === 'branch' ? withTableContext(link.href, tableLinkId) : link.href} className="text-zinc-700 underline-offset-2 hover:text-zinc-900 hover:underline">{link.title}</a></li>)}
                     {pageLinks.map(link => (
                       <li key={link.slug}><a href={`${canonicalBaseUrl ?? `/${tenant.slug}`}/${link.slug}`} className="text-zinc-700 underline-offset-2 hover:text-zinc-900 hover:underline">{link.title}</a></li>
                     ))}
@@ -1725,7 +1799,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           products={baseProducts}
           onAddToCart={(product, options, unitPrice, note, mods, editorState) => { if (directOrdersEnabled) addToCart(product, options, unitPrice, note, mods, editorState, undefined, 1, 'chat') }}
           menuId={menu?.id ?? null}
-          locationId={location?.id ?? null}
+          locationId={locationId}
           cartOpen={cartPanelVisible}
           orderBarVisible={showOrderBar}
           onOpenCart={directOrdersEnabled ? () => setCartOpen(true) : undefined}
@@ -1813,6 +1887,10 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           locale={localeFor(selectedLanguage)}
           submittingOrder={submittingOrder}
           orderSuccess={orderSuccess}
+          confirmedTotalOverride={confirmedOrderTotal}
+          tableCheckMessage={orderSuccess
+            ? (recoveredSeparateCart ? tableCheckCopy.recovered : orderOnTableCheck ? tableCheckCopy.added : null)
+            : tableCheck.invite ? (tableCheck.invite.expired ? tableCheckCopy.expired : tableCheckCopy.joined) : null}
           orderError={orderError}
           orderId={orderId}
           primaryColor={primaryColor}
@@ -1863,7 +1941,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
           useReward={useReward}
           onUseRewardChange={setUseReward}
           signInHref={`/${tenant.slug}/me`}
-          scheduling={scheduling}
+          scheduling={tableCheck.invite ? null : scheduling}
           scheduledFor={scheduledFor}
           onScheduledForChange={setScheduledFor}
           confirmedScheduledFor={confirmedScheduledFor}

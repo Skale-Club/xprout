@@ -7,6 +7,13 @@ import { getOwnedPrincipal } from '@/lib/auth/owned-principal-runtime'
 import { waiterAccess } from '@/lib/auth/waiter-access'
 import { readOwnedWaiter } from '@/lib/data/owned-waiter-runtime'
 import { readOwnedTenantCapabilities } from '@/lib/data/tenant-plan-runtime'
+import { cashRegisterLocations } from '@/lib/data/pos-cash-runtime'
+import { terminalRegisterLocationIds } from '@/lib/data/pos-terminal-runtime'
+import { pixRegisterLocationIds } from '@/lib/data/pos-pix-runtime'
+import { restaurantPosLocale } from '@/lib/orders/pos-locale'
+import { isUsTerminalMarket } from '@/lib/orders/pos-terminal-config'
+import { isBrazilPixMarket } from '@/lib/orders/pos-pix-config'
+import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
 import type { ServiceSettings } from '@/lib/service-modes'
 import { createClient } from '@/lib/supabase/server'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -25,15 +32,18 @@ export default async function WaiterServerPage({ params }: Props) {
   // Native mode: the session is the owned one (xm_identity); Supabase is not consulted,
   // otherwise staff signed in natively would be sent away from the waiter screen.
   const owned = ownedAuthSelected()
+  let actorId: string
   let actor: { role: unknown; tenantId: string | null } | null = null
   if (owned) {
     const principal = await getOwnedPrincipal()
     if (!principal || principal.mustChangePassword) redirect(`/${slug}`)
+    actorId = principal.userId
     actor = { role: principal.role, tenantId: principal.tenantId }
   } else {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) redirect(`/${slug}`)
+    actorId = user.id
     const { data: profile } = await supabase
       .from('profiles')
       .select('tenant_id, role')
@@ -50,9 +60,13 @@ export default async function WaiterServerPage({ params }: Props) {
     const capabilities = await readOwnedTenantCapabilities(data.tenant.id, settings)
     if (!capabilities.waiterOrdering) redirect(`/${slug}`)
     const group = <T extends { product_id: string }>(rows: T[]) => rows.reduce<Record<string, T[]>>((acc, row) => { (acc[row.product_id] ??= []).push(row); return acc }, {})
-    const colors = data.settings as { currency?: string; primary_color?: string } | null
+    const colors = data.settings as { currency?: string; primary_color?: string; country?: string } | null
+    const terminalLocationIds = isUsTerminalMarket(colors?.country, colors?.currency) ? await terminalRegisterLocationIds(data.tenant.id) : []
+    const pixLocationIds = isBrazilPixMarket(colors?.country, colors?.currency) ? await pixRegisterLocationIds(data.tenant.id) : []
     return (
       <WaiterPage
+        key={`${actorId}:${data.tenant.id}`}
+        actorId={actorId}
         slug={slug}
         tenantId={data.tenant.id}
         tenantName={data.tenant.name}
@@ -62,8 +76,14 @@ export default async function WaiterServerPage({ params }: Props) {
         optionGroupsByProductId={group(data.groups) as unknown as Record<string, GroupWithOptions[]>}
         productIngredientsByProductId={capabilities.ingredientCustomization ? group(data.ingredients) as unknown as Record<string, ProductIngredientWithIngredient[]> : {}}
         capabilities={capabilities}
-        activeOrders={data.activeOrders as never[]}
+        activeOrders={data.activeOrders as never[] | null}
+        locations={data.locations as never[]}
+        counterLocationIds={cashRegisterLocations(data.tenant.id)}
+        terminalLocationIds={terminalLocationIds}
+        pixLocationIds={pixLocationIds}
+        sharedCheckLocationIds={sharedCheckLocationIds(data.tenant.id).filter(id => cashRegisterLocations(data.tenant.id).includes(id))}
         currency={colors?.currency ?? 'USD'}
+        locale={restaurantPosLocale(colors?.country, colors?.currency)}
         primaryColor={colors?.primary_color ?? BRAND_PRIMARY}
       />
     )
@@ -162,18 +182,26 @@ export default async function WaiterServerPage({ params }: Props) {
   }
 
   // Fetch pending/preparing/ready orders for status indicators
-  const { data: activeOrders } = await service
+  const { data: activeOrders, error: activeOrdersError } = await service
     .from('orders')
-    .select('id, table_name, status')
+    .select('id, table_id, table_name, location_id, status')
     .eq('tenant_id', tenant.id)
     .in('status', ['pending', 'paid', 'preparing', 'ready'])
     .not('table_name', 'is', null)
+  const { data: locations, error: locationsError } = await service
+    .from('locations')
+    .select('id, name')
+    .eq('tenant_id', tenant.id)
+    .eq('is_active', true)
+    .order('name')
 
   const currency = settings?.currency ?? 'USD'
   const primaryColor = settings?.primary_color ?? BRAND_PRIMARY
 
   return (
     <WaiterPage
+      key={`${actorId}:${tenant.id}`}
+      actorId={actorId}
       slug={slug}
       tenantId={tenant.id}
       tenantName={tenant.name}
@@ -183,7 +211,8 @@ export default async function WaiterServerPage({ params }: Props) {
       optionGroupsByProductId={optionGroupsByProductId}
       productIngredientsByProductId={productIngredientsByProductId}
       capabilities={capabilities}
-      activeOrders={(activeOrders ?? []) as any[]}
+      activeOrders={activeOrdersError || !activeOrders || activeOrders.length >= 1000 ? null : activeOrders}
+      locations={locationsError ? null : locations ?? []}
       currency={currency}
       primaryColor={primaryColor}
     />

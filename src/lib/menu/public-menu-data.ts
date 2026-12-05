@@ -45,8 +45,8 @@ import { getVerifiedGuestPhone } from '@/lib/auth/verified-guest-phone'
 // Loader
 // ---------------------------------------------------------------------------
 
-/** Columns the branch picker shows. */
-const BRANCH_COLUMNS = 'id, name, slug, address, city, phone, business_hours'
+type PublicTable = { id: string; name: string; location_id?: string | null }
+type TableLocation = { id: string; name: string; slug?: string }
 
 export interface LoadPublicMenuOptions {
   slug: string
@@ -57,6 +57,8 @@ export interface LoadPublicMenuOptions {
   menuSlug?: string
   /** Parsed ?table= id (parseTableParam), or null. */
   tableId: string | null
+  /** An independently selected branch carried across named menu and dish URLs. */
+  tableLocationId?: string
   /**
    * Private menus only: whether the caller may see it. Defaults to a
    * phone-verified session. Runs on every request, outside the cache; when it
@@ -89,21 +91,23 @@ export interface PublicMenuData {
   /** The widget keeps the guest's conversation (chat_addon_settings.history_enabled); off for a shared tablet. */
   chatAddonHistoryEnabled: boolean
   /** The ?table= row when guests can order to it or call a waiter from it. */
-  table: { id: string; name: string } | null
+  table: PublicTable | null
+  tableLocation: TableLocation | null
   /** menu.is_private and checkPrivateAccess() said yes. */
   privateAccess: boolean
 }
 
 export type PublicMenuResult =
   | { kind: 'not_found' }
-  | { kind: 'branches'; tenant: any; footerBrand: string; locations: any[] }
+  | { kind: 'branches'; tenant: any; footerBrand: string; locations: any[]; table: PublicTable | null; tableLocation: TableLocation | null }
   | ({ kind: 'menu' } & PublicMenuData)
 
 /** What the cache holds: the visitor-independent part of PublicMenuResult, plus the tables to pick from. */
+type CachedTables = { tables: PublicTable[]; capabilities: TenantCapabilities }
 export type CachedPublicMenu =
   | { kind: 'not_found' }
-  | { kind: 'branches'; tenant: any; footerBrand: string; locations: any[] }
-  | ({ kind: 'menu' } & Omit<PublicMenuData, 'table' | 'privateAccess'> & { tables: Array<{ id: string; name: string }> })
+  | ({ kind: 'branches'; tenant: any; footerBrand: string; locations: any[] } & CachedTables)
+  | ({ kind: 'menu'; tableLocations: TableLocation[] } & Omit<PublicMenuData, 'table' | 'tableLocation' | 'privateAccess'> & CachedTables)
 
 /**
  * The four query stages, with nothing visitor-specific: safe to cache per
@@ -140,11 +144,7 @@ async function loadPublicMenuFromSource(source: 'legacy' | 'owned-v1', slug: str
     { data: zones },
   ] = await Promise.all([
     supabase.from('menus').select('*').eq('tenant_id', tenant.id).eq('is_active', true).order('position'),
-    menuSlug === undefined
-      // LOC-03: 2+ active branches → branch picker
-      ? supabase.from('locations').select(BRANCH_COLUMNS).eq('tenant_id', tenant.id).eq('is_active', true).order('created_at', { ascending: true })
-      // LOC-03: the segment may be a branch slug
-      : supabase.from('locations').select('*').eq('tenant_id', tenant.id).eq('slug', menuSlug).eq('is_active', true).maybeSingle(),
+    supabase.from('locations').select('*').eq('tenant_id', tenant.id).eq('is_active', true).order('created_at', { ascending: true }),
     // What the plan and the restaurant allow (service-modes.ts), computed once.
     getTenantCapabilities(tenant.id, settings, supabase),
     // SEED-024: chat addon status for the widget
@@ -152,7 +152,7 @@ async function loadPublicMenuFromSource(source: 'legacy' | 'owned-v1', slug: str
     // One tiny row; fetched up front and dropped below when the addon is off.
     supabase.from('chat_addon_settings').select('audio_enabled, text_enabled, suggestions_enabled, history_enabled').eq('tenant_id', tenant.id).maybeSingle(),
     // Every active table: the ?table= of a link is picked from this list per request.
-    supabase.from('restaurant_tables').select('id, name').eq('tenant_id', tenant.id).eq('is_active', true),
+    supabase.from('restaurant_tables').select('*').eq('tenant_id', tenant.id).eq('is_active', true),
     // Delivery zones for zone-based checkout pricing; kept below only when guests can order delivery.
     settings?.delivery_enabled === true
       ? supabase.from('delivery_zones').select('*').eq('tenant_id', tenant.id).eq('is_active', true).order('created_at')
@@ -160,14 +160,18 @@ async function loadPublicMenuFromSource(source: 'legacy' | 'owned-v1', slug: str
   ])
 
   const menus: any[] = activeMenus ?? []
+  const locations: any[] = locationData ?? []
+  const tables: PublicTable[] = (tableRows ?? []).map(({ id, name, location_id }) => ({ id, name, location_id }))
   let location: any | null = null
   let menu: any | null
   if (menuSlug === undefined) {
-    const branches: any[] = (locationData as any[] | null) ?? []
-    if (branches.length >= 2) return { kind: 'branches', tenant, footerBrand, locations: branches }
+    if (locations.length >= 2) return {
+      kind: 'branches', tenant, footerBrand, tables, capabilities,
+      locations: locations.map(({ id, name, slug, address, city, phone, business_hours }) => ({ id, name, slug, address, city, phone, business_hours })),
+    }
     menu = pickDefaultMenu(menus)
   } else {
-    location = locationData ?? null
+    location = locations.find(item => item.slug === menuSlug) ?? null
     menu = pickSectionMenu(menus, menuSlug, location)
     if (!location && !menu) return { kind: 'not_found' }
   }
@@ -175,7 +179,6 @@ async function loadPublicMenuFromSource(source: 'legacy' | 'owned-v1', slug: str
   // Typed messages and voice notes are switched per restaurant; none = no chat box.
   const chatChannels = resolveChatChannels(chatStatus.enabled ? chatSettings : null)
   const deliveryZones = (capabilities.delivery ? zones ?? [] : []) as DeliveryZone[]
-  const tables = (tableRows ?? []) as Array<{ id: string; name: string }>
 
   // Stage 3 — needs menu.id.
   const [{ data: categoryRows }, { data: productRows }] = await Promise.all([
@@ -226,6 +229,7 @@ async function loadPublicMenuFromSource(source: 'legacy' | 'owned-v1', slug: str
     footerBrand,
     menu: menu ?? null,
     location,
+    tableLocations: locations.map(({ id, name, slug }) => ({ id, name, slug })),
     categories,
     products,
     capabilities,
@@ -279,10 +283,10 @@ export async function getTenantBySlug(slug: string) {
 
 /** The ?table= row of a link, when the restaurant serves at the table (orders or waiter calls). */
 export function pickTable(
-  tables: readonly { id: string; name: string }[],
+  tables: readonly PublicTable[],
   tableId: string | null,
   capabilities: Pick<TenantCapabilities, 'guestOrdering' | 'waiterCalls'>,
-): { id: string; name: string } | null {
+): PublicTable | null {
   if (!tableId || !(capabilities.guestOrdering || capabilities.waiterCalls)) return null
   return tables.find(t => t.id === tableId) ?? null
 }
@@ -341,18 +345,42 @@ export async function loadPublicMenuData({
   slug,
   menuSlug,
   tableId,
+  tableLocationId,
   checkPrivateAccess = hasPhoneVerifiedSession,
 }: LoadPublicMenuOptions): Promise<PublicMenuResult> {
   const base = await getPublicMenuBase(slug, menuSlug)
-  if (base.kind !== 'menu') return base
+  if (base.kind === 'not_found') return base
 
-  const { tables, ...data } = base
+  const table = pickTable(base.tables, tableId, base.capabilities)
+  const locations = base.kind === 'branches' ? base.locations : base.tableLocations
+  const sectionLocation = base.kind === 'menu' ? base.location : null
+  const tableLocation = table ? pickTableLocation(locations, sectionLocation, tableLocationId, table.location_id) : null
+  const visibleTable = (tableLocationId !== undefined || table?.location_id) && !tableLocation ? null : table
+  if (base.kind === 'branches') {
+    return { kind: 'branches', tenant: base.tenant, footerBrand: base.footerBrand, locations: base.locations, table: visibleTable, tableLocation }
+  }
+
+  const { tables: _tables, tableLocations: _tableLocations, ...data } = base
+  void _tables
+  void _tableLocations
   const isPrivate = data.menu?.is_private === true
   const privateAccess = isPrivate ? await checkPrivateAccess(data.tenant.id) : false
   const visible = isPrivate && !privateAccess ? withoutPrivateContent(data) : data
   return {
     ...visible,
-    table: pickTable(tables, tableId, data.capabilities),
+    table: visibleTable,
+    tableLocation,
     privateAccess,
   }
+}
+
+/** A configured table location must agree with the URL and still accept guests. */
+function pickTableLocation(locations: readonly TableLocation[], sectionLocation: TableLocation | null, requested?: string, assigned?: string | null) {
+  if (assigned) {
+    if ((sectionLocation && sectionLocation.id !== assigned) || (requested !== undefined && requested !== assigned)) return null
+    return locations.find(location => location.id === assigned) ?? null
+  }
+  if (sectionLocation) return locations.find(location => location.id === sectionLocation.id) ?? sectionLocation
+  if (requested !== undefined) return locations.find(location => location.id === requested) ?? null
+  return locations.length === 1 ? locations[0] : null
 }

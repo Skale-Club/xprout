@@ -5,6 +5,8 @@ import { getActiveMenuForTenant } from '@/lib/get-active-menu'
 import { AdminMenuError } from '@/lib/data/admin-menus'
 import { hasSameOriginAdminMutation } from '@/lib/data/admin-display-settings'
 import { createOwnedQrCode, deleteOwnedQrCode, mutateOwnedRestaurantTable, readOwnedQrCodes, readOwnedRestaurantTables } from '@/lib/data/admin-store-operations-runtime'
+import { parseTableParam } from '@/lib/service-modes'
+import { createServiceClient } from '@/lib/supabase/server'
 
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
 
@@ -66,11 +68,16 @@ export async function ownedRestaurantTableCollectionHttp(request: Request, kind:
     const effective = await currentTenant()
     if (!effective) return json({ error: 'Unauthorized' }, 401)
     const context = { tenantId: effective.tenantId, role: effective.role }
-    if (kind === 'list') return json(await readOwnedRestaurantTables(context))
+    if (kind === 'list') {
+      const { tables, locationsReady } = await readOwnedRestaurantTables(context)
+      const response = json(tables)
+      response.headers.set('X-Table-Locations', locationsReady ? '1' : '0')
+      return response
+    }
     if (!originAllowed(request)) return json({ error: 'Origin mismatch' }, 403)
     const body = await request.json() as Record<string, unknown>
     if (kind === 'create') {
-      const table = await mutateOwnedRestaurantTable(context, { kind, name: body?.name })
+      const table = await mutateOwnedRestaurantTable(context, body?.location_id === undefined ? { kind, name: body?.name } : { kind, name: body?.name, locationId: body.location_id })
       return json(table, 201)
     }
     if (typeof body?.firstId !== 'string' || typeof body?.secondId !== 'string') return json({ error: 'Invalid table order' }, 400)
@@ -78,11 +85,36 @@ export async function ownedRestaurantTableCollectionHttp(request: Request, kind:
   } catch (error) { return errorResponse(error, 'Restaurant table') }
 }
 
-export async function ownedRestaurantTableItemHttp(request: Request, id: string) {
+export async function ownedRestaurantTableItemHttp(request: Request, id: string, kind: 'delete' | 'assign' = 'delete') {
   try {
     const effective = await currentTenant()
     if (!effective) return json({ error: 'Unauthorized' }, 401)
     if (!originAllowed(request)) return json({ error: 'Origin mismatch' }, 403)
-    return json(await mutateOwnedRestaurantTable({ tenantId: effective.tenantId, role: effective.role }, { kind: 'delete', id }))
+    const context = { tenantId: effective.tenantId, role: effective.role }
+    if (kind === 'delete') return json(await mutateOwnedRestaurantTable(context, { kind, id }))
+    const body = await request.json() as { location_id?: unknown }
+    return json(await mutateOwnedRestaurantTable(context, { kind, id, locationId: body?.location_id }))
+  } catch (error) { return errorResponse(error, 'Restaurant table') }
+}
+
+export async function legacyAssignTableLocationHttp(request: Request, id: string) {
+  try {
+    const effective = await currentTenant()
+    if (!effective) return json({ error: 'Unauthorized' }, 401)
+    if (!['superadmin', 'store-admin', 'store-staff'].includes(effective.role)) return json({ error: 'Forbidden' }, 403)
+    if (!originAllowed(request)) return json({ error: 'Origin mismatch' }, 403)
+    if (!parseTableParam(id)) return json({ error: 'Not found' }, 404)
+    const body = await request.json() as { location_id?: unknown }
+    const locationId = body?.location_id === null ? null : typeof body?.location_id === 'string' ? parseTableParam(body.location_id) : null
+    if (!locationId && body?.location_id !== null) return json({ error: 'Invalid table location' }, 400)
+    const service = createServiceClient()
+    if (locationId) {
+      const { data, error } = await service.from('locations').select('id').eq('id', locationId).eq('tenant_id', effective.tenantId).eq('is_active', true).maybeSingle()
+      if (error) throw error
+      if (!data) return json({ error: 'Choose an active location for this restaurant' }, 400)
+    }
+    const { data, error } = await service.from('restaurant_tables').update({ location_id: locationId }).eq('id', id).eq('tenant_id', effective.tenantId).select('*').maybeSingle()
+    if (error) throw error
+    return data ? json(data) : json({ error: 'Not found' }, 404)
   } catch (error) { return errorResponse(error, 'Restaurant table') }
 }

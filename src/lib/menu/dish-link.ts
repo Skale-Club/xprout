@@ -5,6 +5,9 @@
  * because only the query string is touched.
  */
 
+import { TABLE_PARAM } from '@/lib/service-modes'
+import { TABLE_LOCATION_PARAM } from './table-context'
+
 export const DISH_PARAM = 'dish'
 
 /** `href` with ?dish= set to the product, or removed when null. Other params and the hash are kept. */
@@ -30,7 +33,8 @@ export function findDishByParam<T extends { id: string }>(products: readonly T[]
 /** A link to send someone else: the dish, but never this guest's table or a scroll anchor. */
 export function dishShareUrl(href: string, productId: string): string {
   const url = new URL(withDishParam(href, productId))
-  url.searchParams.delete('table')
+  url.searchParams.delete(TABLE_PARAM)
+  url.searchParams.delete(TABLE_LOCATION_PARAM)
   url.hash = ''
   return url.toString()
 }

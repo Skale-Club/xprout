@@ -1,9 +1,11 @@
 import type { QRCode, RestaurantTable } from '@/types/database'
 import { AdminMenuError, type AdminMenuContext, type AdminMenuQuery } from './admin-menus'
+import { restaurantTableLocationReady } from './restaurant-table-locations'
 
 export type StoreOperationsContext = AdminMenuContext
 export type RestaurantTableMutation =
-  | { kind: 'create'; name: unknown }
+  | { kind: 'create'; name: unknown; locationId?: unknown }
+  | { kind: 'assign'; id: string; locationId: unknown }
   | { kind: 'delete'; id: string }
   | { kind: 'reorder'; firstId: string; secondId: string }
 
@@ -60,12 +62,22 @@ export async function deleteAdminQrCode(query: AdminMenuQuery, ctx: StoreOperati
   return { ok: true as const }
 }
 
-export async function readAdminRestaurantTables(query: AdminMenuQuery, ctx: StoreOperationsContext) {
+export async function readAdminRestaurantTables(query: AdminMenuQuery, ctx: StoreOperationsContext, locationsReady?: boolean) {
   context(ctx)
-  const result = await query(`SELECT ${TABLE_COLUMNS} FROM public.restaurant_tables WHERE tenant_id=$1 ORDER BY position,id LIMIT 1001`, [ctx.tenantId])
+  const ready = locationsReady ?? await restaurantTableLocationReady(query)
+  const result = await query(`SELECT ${TABLE_COLUMNS}${ready ? ',location_id' : ''} FROM public.restaurant_tables WHERE tenant_id=$1 ORDER BY position,id LIMIT 1001`, [ctx.tenantId])
   if (result.rows.length > 1000) throw new AdminMenuError(409, 'Table list exceeds the supported limit')
   return result.rows as unknown as RestaurantTable[]
 }
+
+async function validateAssignedLocation(query: AdminMenuQuery, tenantId: string, locationId: unknown): Promise<string | null> {
+  if (locationId === null) return null
+  if (typeof locationId !== 'string' || !UUID.test(locationId)) throw new AdminMenuError(400, 'Invalid table location')
+  const location = await query('SELECT id FROM public.locations WHERE tenant_id=$1 AND id=$2 AND is_active=true FOR SHARE', [tenantId, locationId])
+  if (!location.rows.length) throw new AdminMenuError(400, 'Choose an active location for this restaurant')
+  return locationId
+}
+
 export async function mutateAdminRestaurantTable(query: AdminMenuQuery, ctx: StoreOperationsContext, mutation: RestaurantTableMutation): Promise<RestaurantTable[] | RestaurantTable | { ok: true }> {
   context(ctx, true)
   await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`xmartmenu-restaurant-tables:${ctx.tenantId}`])
@@ -73,8 +85,24 @@ export async function mutateAdminRestaurantTable(query: AdminMenuQuery, ctx: Sto
     if (typeof mutation.name !== 'string' || !mutation.name.trim() || mutation.name.trim().length > 200) throw new AdminMenuError(400, 'A table name up to 200 characters is required')
     await requireCatalogRoom(query, ctx, 'table')
     const position = await query('SELECT coalesce(max(position),-1)+1 AS position FROM public.restaurant_tables WHERE tenant_id=$1', [ctx.tenantId])
+    if (mutation.locationId != null) {
+      if (!await restaurantTableLocationReady(query)) throw new AdminMenuError(503, 'Table location assignment is unavailable')
+      const location = await validateAssignedLocation(query, ctx.tenantId, mutation.locationId)
+      const result = await query(`INSERT INTO public.restaurant_tables (tenant_id,name,position,location_id) VALUES($1,$2,$3,$4) RETURNING ${TABLE_COLUMNS},location_id`,
+        [ctx.tenantId, mutation.name.trim(), position.rows[0]?.position ?? 0, location])
+      return row<RestaurantTable>(result.rows, 'Restaurant table')
+    }
     const result = await query(`INSERT INTO public.restaurant_tables (tenant_id,name,position) VALUES($1,$2,$3) RETURNING ${TABLE_COLUMNS}`,
       [ctx.tenantId, mutation.name.trim(), position.rows[0]?.position ?? 0])
+    return row<RestaurantTable>(result.rows, 'Restaurant table')
+  }
+  if (mutation.kind === 'assign') {
+    if (!UUID.test(mutation.id)) throw new AdminMenuError(404, 'Not found')
+    if (!await restaurantTableLocationReady(query)) throw new AdminMenuError(503, 'Table location assignment is unavailable')
+    const location = await validateAssignedLocation(query, ctx.tenantId, mutation.locationId)
+    const result = await query(`UPDATE public.restaurant_tables SET location_id=$3,updated_at=now()
+      WHERE tenant_id=$1 AND id=$2 RETURNING ${TABLE_COLUMNS},location_id`, [ctx.tenantId, mutation.id, location])
+    if (!result.rows.length) throw new AdminMenuError(404, 'Not found')
     return row<RestaurantTable>(result.rows, 'Restaurant table')
   }
   if (mutation.kind === 'delete') {
@@ -93,7 +121,5 @@ export async function mutateAdminRestaurantTable(query: AdminMenuQuery, ctx: Sto
   if (!Number.isInteger(first) || !Number.isInteger(second)) throw new AdminMenuError(503, 'Table order is unavailable')
   await query(`UPDATE public.restaurant_tables SET position=CASE id WHEN $2 THEN $4::integer WHEN $3 THEN $5::integer END,updated_at=now()
     WHERE tenant_id=$1 AND id IN ($2,$3)`, [ctx.tenantId, mutation.firstId, mutation.secondId, second, first])
-  const result = await query(`SELECT ${TABLE_COLUMNS} FROM public.restaurant_tables WHERE tenant_id=$1 ORDER BY position,id LIMIT 1001`, [ctx.tenantId])
-  if (result.rows.length > 1000) throw new AdminMenuError(409, 'Table list exceeds the supported limit')
-  return result.rows as unknown as RestaurantTable[]
+  return readAdminRestaurantTables(query, ctx)
 }

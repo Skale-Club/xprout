@@ -4,19 +4,21 @@ import { redirect } from 'next/navigation'
 import { getEffectiveTenant } from '@/lib/get-effective-tenant'
 import { getTenantCapabilities } from '@/lib/tenant-plan'
 import OrdersClient from './OrdersClient'
-import { ordersDataOwned } from '@/lib/data/orders'
-import { readOwnedOrdersKdsPage } from '@/lib/data/orders-runtime'
+import { OrderDataError, ordersDataOwned } from '@/lib/data/orders'
+import { readLegacyKdsOrders, readOwnedOrdersKdsPage } from '@/lib/data/orders-runtime'
 import { schedulingTimeZone } from '@/lib/orders/scheduled-orders'
+import { restaurantPosLocale } from '@/lib/orders/pos-locale'
 
 export default async function OrdersPage() {
   const effective = (await getEffectiveTenant())!
   const { tenantId } = effective
+  if (effective.role === 'customer') redirect('/dashboard')
 
   if (ordersDataOwned()) {
     const data = await readOwnedOrdersKdsPage({ tenantId, role: effective.role })
     if (!data.capabilities.kds) redirect('/dashboard')
-    return <OrdersClient initialOrders={data.orders} tenantId={tenantId} amberThreshold={data.amberThreshold}
-      redThreshold={data.redThreshold} locations={data.locations} currency={data.currency} timeZone={data.timeZone} restaurantName={data.restaurantName} canExportContacts={effective.role !== 'store-staff'} />
+    return <OrdersClient key={tenantId} initialOrders={data.orders} initialLoadError={data.ordersError} tenantId={tenantId} amberThreshold={data.amberThreshold}
+      redThreshold={data.redThreshold} locations={data.locations} currency={data.currency} locale={data.locale} timeZone={data.timeZone} restaurantName={data.restaurantName} canExportContacts={effective.role !== 'store-staff'} />
   }
 
   const supabase = await createClient()
@@ -25,17 +27,13 @@ export default async function OrdersPage() {
   const capabilities = await getTenantCapabilities(tenantId)
   if (!capabilities.kds) redirect('/dashboard')
 
-  // Bound the KDS initial load to a recent window + hard cap (matches
-  // /api/orders): the full history is unbounded and PostgREST truncates at 1000.
-  const ordersCutoff = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString()
-  const [{ data: orders }, { data: settings }, { data: locations }, { data: tenantRow }] = await Promise.all([
-    supabase
-      .from('orders')
-      .select('*, order_items(*)')
-      .eq('tenant_id', tenantId)
-      .gte('created_at', ordersCutoff)
-      .order('created_at', { ascending: false })
-      .limit(500),
+  const [{ orders, ordersError }, { data: settings }, { data: locations }, { data: tenantRow }] = await Promise.all([
+    readLegacyKdsOrders(supabase, tenantId)
+      .then(orders => ({ orders, ordersError: null }))
+      .catch(error => {
+        if (!(error instanceof OrderDataError) || error.status !== 503) throw error
+        return { orders: [], ordersError: error.message }
+      }),
     supabase
       .from('tenant_settings')
       .select('amber_threshold_minutes, red_threshold_minutes, currency, country, region')
@@ -52,12 +50,15 @@ export default async function OrdersPage() {
 
   return (
     <OrdersClient
-      initialOrders={orders ?? []}
+      key={tenantId}
+      initialOrders={orders}
+      initialLoadError={ordersError}
       tenantId={tenantId}
       amberThreshold={settings?.amber_threshold_minutes ?? 10}
       redThreshold={settings?.red_threshold_minutes ?? 20}
       locations={locations ?? []}
       currency={settings?.currency ?? 'USD'}
+      locale={restaurantPosLocale(settings?.country, settings?.currency)}
       restaurantName={tenantRow?.name ?? null}
       canExportContacts={effective.role !== 'store-staff'}
       timeZone={schedulingTimeZone({ country: settings?.country, region: settings?.region, currency: settings?.currency })}

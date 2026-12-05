@@ -13,6 +13,25 @@ function fixture(current=snapshot()){
   return{repo,access,gateway}
 }
 describe('owned payment intent orchestration',()=>{
+  it('never opens a separate Stripe intent for a round already linked to a table check', async () => {
+    const current = snapshot()
+    current.order.status = 'pending'
+    current.order.pos_table_check_id = randomUUID()
+    const { gateway, access } = fixture(current)
+    await expect(getOwnedPaymentIntent({ tenantId: tenant, orderId: id, amountDollars: 20 }, gateway, access))
+      .rejects.toMatchObject({ status: 409 })
+    expect(gateway.create).not.toHaveBeenCalled()
+    expect(gateway.retrieve).not.toHaveBeenCalled()
+  })
+  it('rejects a Terminal-reserved sale before making a guest provider request', async () => {
+    const current = snapshot()
+    current.order.pos_terminal_reserved = true
+    const { access, gateway } = fixture(current)
+    await expect(getOwnedPaymentIntent({ tenantId: tenant, orderId: id, amountDollars: 20 }, gateway, access))
+      .rejects.toMatchObject({ status: 409 })
+    expect(gateway.create).not.toHaveBeenCalled()
+    expect(gateway.retrieve).not.toHaveBeenCalled()
+  })
   it('defaults off and charges database amount/tip/currency/fee without trusting caller prices',async()=>{
     expect(paymentsDataOwned({})).toBe(false)
     const f=fixture()
@@ -114,6 +133,72 @@ describe('owned payment intent orchestration',()=>{
   })
 })
 describe('owned payment repository boundary',()=>{
+  it.each(['pos_terminal_reserved', 'pos_pix_reserved'] as const)('hides %s from both public and authenticated guest payment lookups', async column => {
+    const row = { ...snapshot().order, [column]: true }
+    const query = vi.fn<PaymentQuery>(async (sql) => ({
+      rows: sql.includes('information_schema.columns') ? [{ column_name: column }] : [row],
+    }))
+    const repository = new OwnedPaymentRepository(query)
+
+    expect(await repository.checkout(id)).toBeNull()
+    expect(await repository.authorizedOrder(id, user)).toBeNull()
+    const lookups = query.mock.calls.filter(([sql]) => !sql.includes('information_schema.columns'))
+    expect(lookups).toHaveLength(2)
+    for (const [sql, values] of lookups) {
+      expect(sql).toContain(`payment_intent_id,${column} FROM public.orders`)
+      expect(values).toEqual([id])
+    }
+  })
+
+  it('does not project the reserved flag before its migration', async () => {
+    const row = snapshot().order
+    const query = vi.fn<PaymentQuery>(async (sql) => ({
+      rows: sql.includes('information_schema.columns') ? [] : [row],
+    }))
+    expect(await new OwnedPaymentRepository(query).order(id)).toEqual(row)
+    expect(query.mock.calls[1][0]).not.toContain('pos_terminal_reserved')
+  })
+
+  it.each(['pos_terminal_reserved', 'pos_pix_reserved'] as const)('rechecks %s under lock before linking an online intent', async column => {
+    const original = snapshot()
+    const query = vi.fn<PaymentQuery>(async () => ({ rows: [] }))
+    const repository = new OwnedPaymentRepository(query)
+    const read = vi.spyOn(repository, 'snapshot').mockResolvedValue({
+      ...original, order: { ...original.order, [column]: true },
+    })
+
+    expect(await repository.claim(original, 'pi_fixture')).toBe(false)
+    expect(read).toHaveBeenCalledWith(id, tenant, true)
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it('records online success on a reserved Pix order without releasing the kitchen', async () => {
+    const query = vi.fn<PaymentQuery>(async () => ({ rows: [] }))
+    const repository = new OwnedPaymentRepository(query)
+    vi.spyOn(repository, 'order').mockResolvedValue({ ...snapshot().order, pos_pix_reserved: true })
+    const event = intent()
+    expect(await repository.applySignal(event, 'succeeded')).toMatchObject({ changed: false, status: 'awaiting_payment' })
+    expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('INSERT INTO public.payment_divergences'),
+      [id, tenant, event.id, 'online_charge_on_pix_order', event.amount, event.currency, '{}'])
+  })
+
+  it.each(['succeeded', 'failed', 'canceled'] as const)('keeps online %s signals off a Terminal-reserved order', async signal => {
+    const row = { ...snapshot().order, pos_terminal_reserved: true }
+    const query = vi.fn<PaymentQuery>(async () => ({ rows: [] }))
+    const repository = new OwnedPaymentRepository(query)
+    const read = vi.spyOn(repository, 'order').mockResolvedValue(row)
+    const event = intent()
+    expect(await repository.applySignal(event, signal)).toEqual({ ok: true, changed: false, status: 'awaiting_payment' })
+    expect(read).toHaveBeenCalledWith(id, undefined, true)
+    if (signal === 'succeeded') {
+      expect(query).toHaveBeenCalledOnce()
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO public.payment_divergences'),
+        [id, tenant, event.id, 'online_charge_on_terminal_order', event.amount, event.currency, '{}'])
+    } else {
+      expect(query).not.toHaveBeenCalled()
+    }
+  })
+
   it('tenant-scopes CAS and retains intent and payable-state predicates',async()=>{
     const s=snapshot(),calls:Array<{text:string;values?:unknown[]}>=[]
     const query:PaymentQuery=async(text,values)=>{calls.push({text,values});return{rows:text.startsWith('UPDATE')?[{id}]:[]}}

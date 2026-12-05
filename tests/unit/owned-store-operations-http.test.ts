@@ -26,7 +26,7 @@ beforeEach(() => {
   mocks.qrCodes.mockResolvedValue([])
   mocks.createQr.mockResolvedValue({ id: 'qr-id', target_url: 'https://menu.example.test/restaurant/lunch?source=Front+Window' })
   mocks.deleteQr.mockResolvedValue({ ok: true })
-  mocks.tables.mockResolvedValue([])
+  mocks.tables.mockResolvedValue({ tables: [], locationsReady: true })
   mocks.mutateTable.mockResolvedValue({ id: 'table-id', name: 'Table 1' })
 })
 afterEach(() => vi.resetAllMocks())
@@ -75,5 +75,17 @@ describe('owned Store operations HTTP boundaries', () => {
     const unavailable = await ownedRestaurantTableItemHttp(request('DELETE', '/api/admin/restaurant-tables/id'), 'id')
     expect(unavailable.status).toBe(503)
     expect(await unavailable.text()).not.toContain('db password detail')
+  })
+
+  it('scopes table assignment to the signed-in tenant and keeps the catalog response compatible', async () => {
+    const list = await ownedRestaurantTableCollectionHttp(request('GET', '/api/admin/restaurant-tables'), 'list')
+    expect(await list.json()).toEqual([])
+    expect(list.headers.get('X-Table-Locations')).toBe('1')
+    const path = '/api/admin/restaurant-tables/id'
+    const assignment = { location_id: 'location', tenant_id: 'foreign' }
+    expect((await ownedRestaurantTableItemHttp(request('PATCH', path, assignment, 'https://evil.test'), 'id', 'assign')).status).toBe(403)
+    expect(mocks.mutateTable).not.toHaveBeenCalled()
+    expect((await ownedRestaurantTableItemHttp(request('PATCH', path, assignment), 'id', 'assign')).status).toBe(200)
+    expect(mocks.mutateTable).toHaveBeenCalledWith({ tenantId, role: 'store-admin' }, { kind: 'assign', id: 'id', locationId: 'location' })
   })
 })

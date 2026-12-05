@@ -322,6 +322,39 @@ jobs:
         env:
           XM_TEST_PG_CONTAINER: xm-owned-schema-ci
         run: python3 -B scripts/ops/test_xprout_owned_schema.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Test register mutations and migration on a separate disposable database
+        env:
+          POS_CASH_DISPOSABLE_DATABASE_URL: postgresql://xmartmenu_owner:disposable_ci_only@127.0.0.1:55434/xmartmenu
+        run: |
+          docker run -d --name xm-pos-cash-ci -e POSTGRES_USER=xmartmenu_owner -e POSTGRES_PASSWORD=disposable_ci_only -e POSTGRES_DB=xmartmenu -p 127.0.0.1:55434:5432 postgres:17-alpine
+          for i in $(seq 1 30); do docker exec xm-pos-cash-ci pg_isready -h 127.0.0.1 -U xmartmenu_owner -d xmartmenu && break; sleep 2; done
+          node --import tsx --test tests/integration/pos-cash-register.test.ts
+      - name: Test table checks and original order replay on a fresh database
+        env:
+          POS_CHECK_DISPOSABLE_DATABASE_URL: postgresql://xmartmenu_owner:disposable_ci_only@127.0.0.1:55435/xmartmenu
+        run: |
+          docker run -d --name xm-pos-checks-ci -e POSTGRES_USER=xmartmenu_owner -e POSTGRES_PASSWORD=disposable_ci_only -e POSTGRES_DB=xmartmenu -p 127.0.0.1:55435:5432 postgres:17-alpine
+          for i in $(seq 1 30); do docker exec xm-pos-checks-ci pg_isready -h 127.0.0.1 -U xmartmenu_owner -d xmartmenu && break; sleep 2; done
+          node --import tsx --test tests/integration/pos-table-checks.test.ts
+      - name: Test Terminal reservation and capture with local Stripe simulation
+        env:
+          POS_TERMINAL_DISPOSABLE_DATABASE_URL: postgresql://xmartmenu_owner:disposable_ci_only@127.0.0.1:55436/xmartmenu
+        run: |
+          docker run -d --name xm-pos-terminal-ci -e POSTGRES_USER=xmartmenu_owner -e POSTGRES_PASSWORD=disposable_ci_only -e POSTGRES_DB=xmartmenu -p 127.0.0.1:55436:5432 postgres:17-alpine
+          for i in $(seq 1 30); do docker exec xm-pos-terminal-ci pg_isready -h 127.0.0.1 -U xmartmenu_owner -d xmartmenu && break; sleep 2; done
+          node --import tsx --test tests/integration/pos-terminal-attempts.test.ts
+      - name: Test Pix reservation and capture with local provider simulation
+        env:
+          POS_PIX_DISPOSABLE_DATABASE_URL: postgresql://xmartmenu_owner:disposable_ci_only@127.0.0.1:55437/xmartmenu
+        run: |
+          docker run -d --name xm-pos-pix-ci -e POSTGRES_USER=xmartmenu_owner -e POSTGRES_PASSWORD=disposable_ci_only -e POSTGRES_DB=xmartmenu -p 127.0.0.1:55437:5432 postgres:17-alpine
+          for i in $(seq 1 30); do docker exec xm-pos-pix-ci pg_isready -h 127.0.0.1 -U xmartmenu_owner -d xmartmenu && break; sleep 2; done
+          node --import tsx --test tests/integration/pos-pix-attempts.test.ts
 
   deploy:
     needs: [checks, e2e, identity-postgres, cutover-postgres, offsite-backup-postgres, owned-schema-postgres]

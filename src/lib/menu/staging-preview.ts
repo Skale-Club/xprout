@@ -38,7 +38,7 @@ export function previewCapabilities(capabilities: TenantCapabilities): TenantCap
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- tenant rows are untyped, as in public-menu-data */
-export function asStagingPreview<T extends Omit<PublicMenuData, 'table' | 'privateAccess'>>(data: T): T {
+export function asStagingPreview<T extends Omit<PublicMenuData, 'table' | 'tableLocation' | 'privateAccess'>>(data: T): T {
   const tenant = data.tenant as any
   return {
     ...data,
@@ -64,8 +64,9 @@ export async function loadStagingPreview(slug: string, token: string): Promise<P
   const { loadOwnedPreviewMenuBase } = await import('@/lib/data/public-menu-runtime')
   const base = await loadOwnedPreviewMenuBase(slug, token)
   if (base.kind !== 'menu') return { kind: 'not_found' }
-  const { tables: _tables, ...data } = base
+  const { tables: _tables, tableLocations: _tableLocations, ...data } = base
   void _tables
+  void _tableLocations
   // The link is the access: a private menu's staging shows without a guest sign-in.
-  return { ...asStagingPreview(data), table: null, privateAccess: true }
+  return { ...asStagingPreview(data), table: null, tableLocation: null, privateAccess: true }
 }

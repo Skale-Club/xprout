@@ -27,15 +27,16 @@ import { createOrderSchema, describeInputError, orderFingerprint, parseIdempoten
 import { withApi } from '@/lib/observability/with-api'
 import { log } from '@/lib/observability/log'
 import { ordersDataOwned, OrderDataError, assertUnambiguousOrderOptionPricing, type OrderPriceGroup, type OwnedOrderRepository } from '@/lib/data/orders'
-import { withOwnedOrders } from '@/lib/data/orders-runtime'
+import { readLegacyKdsOrders, withOwnedOrders } from '@/lib/data/orders-runtime'
+import { sharedCheckLocationIds } from '@/lib/orders/pos-pilot-locations'
+import { isUsTerminalMarket, TERMINAL_MAX_MINOR, TERMINAL_MIN_MINOR } from '@/lib/orders/pos-terminal-config'
+import { terminalRegisterReaders } from '@/lib/data/pos-terminal-runtime'
+import { isBrazilPixMarket, PIX_MAX_MINOR, PIX_MIN_MINOR } from '@/lib/orders/pos-pix-config'
+import { pixRegisterPilots } from '@/lib/data/pos-pix-runtime'
 import { paymentsDataOwned } from '@/lib/data/payments'
 import { ownedAuthSelected, OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
 
-// KDS query bounds (shared intent with orders/page.tsx). A kitchen board only
-// needs recent orders; older history lives elsewhere.
-const ORDERS_WINDOW_MS = 2 * 24 * 60 * 60 * 1000 // 48h
-const ORDERS_MAX_ROWS = 500
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 type OrderType = 'dine_in' | 'pickup' | 'delivery'
@@ -149,6 +150,8 @@ async function handlePOST(request: Request) {
     const checkout = async (owned?: OwnedOrderRepository) => {
       const { tenant_id, customer_name, customer_phone, items, order_type: rawOrderType, delivery_address: rawDeliveryAddress, delivery_street: rawDeliveryStreet, delivery_complement: rawDeliveryComplement, delivery_zipcode: rawDeliveryZipcode, delivery_city: rawDeliveryCity, delivery_notes: rawDeliveryNotes, location_id: rawLocationId, tip_cents: rawTipCents, menu_id: rawMenuId, promo_code: rawPromoCode, use_loyalty_reward: rawUseLoyaltyReward, scheduled_for: rawScheduledFor, customer_email: rawCustomerEmail, customer_language: rawCustomerLanguage, marketing_sms_opt_in: rawSmsOptIn, marketing_email_opt_in: rawEmailOptIn, table_name: rawTableName, table_id: rawTableId, analytics_session_id: rawAnalyticsSessionId } = parsed.data
 
+      const { table_check_id: sharedCheckId, table_check_token: sharedCheckToken } = parsed.data
+      if (parsed.data.counter_terminal && parsed.data.counter_pix) return NextResponse.json({ error: 'Select one counter payment method' }, { status: 400 })
       const service = owned ? undefined : await createServiceClient()
 
       const { data: tenantSettings, error: tenantError } = owned ? await owned.tenantSettings() : await service!
@@ -290,13 +293,27 @@ async function handlePOST(request: Request) {
       let tableId: string | null = null
       let tableName: string | null = isStaffOrder ? (rawTableName?.trim().slice(0, 80) || null) : null
       if (requestedTableId && orderType === 'dine_in') {
-        const { data: table } = owned ? await owned.table(requestedTableId) : await service!
+        const { data: table, error: tableError } = owned ? await owned.table(requestedTableId) : await service!
           .from('restaurant_tables')
-          .select('id, name')
+          .select('*')
           .eq('id', requestedTableId)
           .eq('tenant_id', tenant_id)
           .eq('is_active', true)
           .maybeSingle()
+        if (tableError) return NextResponse.json({ error: 'Could not verify the table' }, { status: 503 })
+        if (!table && isStaffOrder) return NextResponse.json({ error: 'This table is unavailable. Reload the table list.' }, { status: 400 })
+        if (table?.location_id) {
+          if (locationId && locationId !== table.location_id) {
+            return NextResponse.json({ error: 'This table belongs to another location' }, { status: 400 })
+          }
+          if (!locationId) {
+            const { data: assigned } = owned ? await owned.location(table.location_id) : await service!
+              .from('locations').select('id').eq('tenant_id', tenant_id)
+              .eq('id', table.location_id).eq('is_active', true).maybeSingle()
+            if (!assigned) return NextResponse.json({ error: 'This table location is unavailable' }, { status: 400 })
+            locationId = assigned.id
+          }
+        }
         if (table) {
           tableId = table.id
           tableName = table.name
@@ -304,9 +321,50 @@ async function handlePOST(request: Request) {
       }
       if (orderType !== 'dine_in') tableName = null
 
-      const requiresPayment = !isStaffOrder && (owned ? await owned.stripeEnabled() : await isStripeEnabled(tenant_id, service))
+      let sharedCheck: { id: string; currency: string; locationId: string; closedAt: string | null } | null = null
+      const eligibleLocations = sharedCheckLocationIds(tenant_id)
+      const checkUnavailable = () => NextResponse.json({
+        code: 'table_check_unavailable', error: 'This table invitation is unavailable. Ask your server for the current invitation.',
+      }, { status: 409 })
+      if (sharedCheckId || sharedCheckToken) {
+        if (!owned || !ownedAuthSelected() || !idempotencyKey || !tableId || orderType !== 'dine_in'
+          || !capabilities.waiterOrdering || isPlayReviewTenantId(tenant_id)
+          || Boolean(sharedCheckId) === Boolean(sharedCheckToken) || (sharedCheckId && !isStaffOrder)
+          || !eligibleLocations.length || (locationId && !eligibleLocations.includes(locationId))) return checkUnavailable()
+        if (rawScheduledFor) {
+          return NextResponse.json({ error: 'Scheduled orders use a separate checkout', code: 'schedule_invalid' }, { status: 400 })
+        }
+        try {
+          sharedCheck = await owned.lockSharedCheck({ tableId, locationId, checkId: sharedCheckId ?? undefined,
+            token: sharedCheckToken ?? undefined, replayKey: idempotencyKey })
+        } catch (error) {
+          if (error instanceof OrderDataError && [400, 404, 409].includes(error.status)) return checkUnavailable()
+          throw error
+        }
+        if (!eligibleLocations.includes(sharedCheck.locationId) || settings?.currency?.toUpperCase() !== sharedCheck.currency) return checkUnavailable()
+        locationId = sharedCheck.locationId
+      } else if (owned && isStaffOrder && tableId && locationId && eligibleLocations.includes(locationId)
+        && await owned.staffNeedsSharedCheck(tableId, locationId, idempotencyKey)) {
+        return checkUnavailable()
+      }
+
+      const requiresPayment = !sharedCheck && !isStaffOrder && (owned ? await owned.stripeEnabled() : await isStripeEnabled(tenant_id, service))
       if(owned&&requiresPayment&&!paymentsDataOwned())throw new OrderDataError(503,'Independent payments must be enabled before accepting online-payment orders')
-      const initialStatus = requiresPayment ? 'awaiting_payment' : 'pending'
+      const terminalReader = parsed.data.counter_terminal ? terminalRegisterReaders(tenant_id).find(reader => reader.locationId === locationId) : undefined
+      if (parsed.data.counter_terminal) {
+        if (!owned || !isStaffOrder || !terminalReader || !idempotencyKey || !rawLocationId || rawOrderType !== 'pickup'
+          || tableId || sharedCheck || rawScheduledFor || !isUsTerminalMarket(settings.country, settings.currency)) {
+          return NextResponse.json({ error: 'Simulated card sales require a configured US staff counter' }, { status: 403 })
+        }
+      }
+      const pixPilot = parsed.data.counter_pix ? pixRegisterPilots(tenant_id).find(pilot => pilot.locationId === locationId) : undefined
+      if (parsed.data.counter_pix) {
+        if (!owned || !isStaffOrder || !pixPilot || !idempotencyKey || !rawLocationId || rawOrderType !== 'pickup'
+          || tableId || sharedCheck || rawScheduledFor || !isBrazilPixMarket(settings.country, settings.currency)) {
+          return NextResponse.json({ error: 'Simulated Pix sales require a configured Brazilian staff counter' }, { status: 403 })
+        }
+      }
+      const initialStatus = requiresPayment || terminalReader || pixPilot ? 'awaiting_payment' : 'pending'
 
       // ── Catalog, from the database only (P2-07 / EX-03) ───────────────────────
       // Products of this restaurant with their menu: the menu decides whether the
@@ -519,6 +577,12 @@ async function handlePOST(request: Request) {
       }
       const priced = priceOrder({ subtotalCents, promo: rewardPromo ?? (typedPromo ? taxPromo.promo : null), taxBps: taxPromo.taxBps, deliveryFeeCents, tipCents })
       const totalCents = priced.totalCents
+      if (terminalReader && (totalCents < TERMINAL_MIN_MINOR || totalCents > TERMINAL_MAX_MINOR)) {
+        return NextResponse.json({ error: 'The order total is outside the simulated card payment range' }, { status: 422 })
+      }
+      if (pixPilot && (totalCents < PIX_MIN_MINOR || totalCents > PIX_MAX_MINOR)) {
+        return NextResponse.json({ error: 'The order total is outside the simulated Pix payment range' }, { status: 422 })
+      }
       const storesBreakdown = taxPromo.ready && (priced.discountCents > 0 || priced.taxCents > 0)
       const appliedPromoCode = priced.discountCents > 0 && !rewardPromo ? taxPromo.promo!.code : null
 
@@ -569,7 +633,7 @@ async function handlePOST(request: Request) {
       const trustedOrder = {
         ...orderRow,
         idempotency_key: idempotencyKey,
-        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
+        request_fingerprint: idempotencyKey ? orderFingerprint({ order: orderRow, items: itemRows, ...(sharedCheck ? { table_check_id: sharedCheck.id } : {}), ...(terminalReader ? { counter_terminal: true } : {}), ...(pixPilot ? { counter_pix: true } : {}), ...(storesBreakdown ? { pricing: { discount: priced.discountCents, tax: priced.taxCents, promo: appliedPromoCode, ...(redeemPoints > 0 ? { loyalty_points: redeemPoints } : {}) } } : {}), ...(scheduledFor ? { scheduled_for: scheduledFor } : {}) }) : null,
       }
       const { data: created, error: createError } = owned ? await owned.create(trustedOrder, itemRows, sessionCustomer?.id ?? null) : await service!.rpc('create_order_with_items', {
         p_order: trustedOrder,
@@ -584,6 +648,7 @@ async function handlePOST(request: Request) {
         return NextResponse.json({ error: 'Failed to create order' }, { status: 500 })
       }
       const order = created as { id: string; status: string; total: number | string; order_type: string; replayed: boolean }
+      if (sharedCheck && owned) await owned.attachSharedCheck(order.id, sharedCheck.id, order.replayed)
 
       // The order function predates the breakdown columns: write them right after,
       // inside the owned transaction (a failure rolls the order back).
@@ -624,7 +689,13 @@ async function handlePOST(request: Request) {
         else await recordTrustedOrderAnalyticsEvent(order.id, 'order_created')
       }
 
-      return NextResponse.json({ id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type, requires_payment: requiresPayment })
+      if (terminalReader && owned) await owned.attachTerminalAttempt(order.id, terminalReader.locationId, terminalReader, order.replayed)
+      if (pixPilot && owned) await owned.attachPixAttempt(order.id, pixPilot.locationId, order.replayed)
+
+      return NextResponse.json({
+        id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type,
+        requires_payment: requiresPayment, ...(sharedCheck ? { on_table_check: true } : {}), ...(terminalReader ? { counter_terminal: true } : {}), ...(pixPilot ? { counter_pix: true } : {}),
+      })
     }
     const response = ordersDataOwned() ? await withOwnedOrders(parsed.data.tenant_id, true, checkout) : await checkout()
     // "Order received" now only when nothing is left to pay; card orders send it when the payment is confirmed.
@@ -653,8 +724,7 @@ async function handleGET() {
     if (ordersDataOwned()) return await withOwnedOrders(effective.tenantId, false, async owned => {
       const capabilities = await owned.capabilities()
       if (!capabilities.kds) return NextResponse.json({ error: 'The kitchen display is part of the Menu + Orders plan' }, { status: 403 })
-      const cutoff = new Date(Date.now() - ORDERS_WINDOW_MS).toISOString()
-      const { data: orders } = await owned.list(effective, cutoff)
+      const { data: orders } = await owned.list(effective)
       return NextResponse.json({ orders })
     })
     const service = await createServiceClient()
@@ -663,26 +733,7 @@ async function handleGET() {
       return NextResponse.json({ error: 'The kitchen display is part of the Menu + Orders plan' }, { status: 403 })
     }
 
-    // Bound the result: without a window + limit this returns the tenant's ENTIRE
-    // order history (with items) on every 15s KDS poll, and PostgREST silently
-    // truncates at 1000 rows — so past ~1000 orders the KDS would show an
-    // arbitrary subset. A KDS is an operational board, so scope it to a recent
-    // window plus a hard cap (most-recent first).
-    const cutoff = new Date(Date.now() - ORDERS_WINDOW_MS).toISOString()
-    const { data: orders, error: ordersError } = await service
-      .from('orders')
-      .select('*, order_items(*)')
-      .eq('tenant_id', effective.tenantId)
-      .gte('created_at', cutoff)
-      .order('created_at', { ascending: false })
-      .limit(ORDERS_MAX_ROWS)
-
-    if (ordersError) {
-      log.error('orders.fetch_error', { err: ordersError })
-      return NextResponse.json({ error: 'Failed to fetch orders' }, { status: 500 })
-    }
-
-    return NextResponse.json({ orders: orders ?? [] })
+    return NextResponse.json({ orders: await readLegacyKdsOrders(service, effective.tenantId) })
   } catch (error) {
     if (error instanceof OrderDataError) return NextResponse.json({ error: error.message }, { status: error.status })
     log.error('orders.fetch_error', { err: error })
