@@ -209,22 +209,31 @@ END;
 $$;
 
 ALTER TABLE public.pos_pix_attempts ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.pos_pix_attempts FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+REVOKE ALL ON public.pos_pix_attempts FROM PUBLIC, xmartmenu_runtime;
 GRANT SELECT ON public.pos_pix_attempts TO xmartmenu_runtime;
 GRANT SELECT (pos_pix_reserved) ON public.orders TO xmartmenu_runtime;
 REVOKE ALL ON FUNCTION public.guard_pos_pix_order(),public.guard_pos_pix_attempt_evidence()
-  FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+  FROM PUBLIC, xmartmenu_runtime;
 REVOKE ALL ON FUNCTION public.reserve_pos_pix_attempt(uuid,uuid,uuid),
-  public.transition_pos_pix_attempt(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz) FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+  public.transition_pos_pix_attempt(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz) FROM PUBLIC, xmartmenu_runtime;
 GRANT EXECUTE ON FUNCTION public.reserve_pos_pix_attempt(uuid,uuid,uuid),
   public.transition_pos_pix_attempt(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz) TO xmartmenu_runtime;
 
-DO $$ BEGIN
+DO $$
+DECLARE browser_role name;
+BEGIN
+  FOR browser_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON public.pos_pix_attempts FROM %I', browser_role);
+    EXECUTE format('REVOKE ALL ON FUNCTION public.guard_pos_pix_order(),public.guard_pos_pix_attempt_evidence() FROM %I', browser_role);
+    EXECUTE format('REVOKE ALL ON FUNCTION public.reserve_pos_pix_attempt(uuid,uuid,uuid),
+      public.transition_pos_pix_attempt(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz) FROM %I', browser_role);
+  END LOOP;
+
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.pos_pix_attempts'::regclass)
     OR NOT has_table_privilege('xmartmenu_runtime','public.pos_pix_attempts','SELECT')
     OR has_table_privilege('xmartmenu_runtime','public.pos_pix_attempts','INSERT,UPDATE,DELETE,TRUNCATE')
-    OR has_table_privilege('authenticated','public.pos_pix_attempts','SELECT')
-    OR has_function_privilege('authenticated','public.transition_pos_pix_attempt(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz)','EXECUTE')
+    OR COALESCE(has_table_privilege(to_regrole('authenticated')::oid,'public.pos_pix_attempts','SELECT'), false)
+    OR COALESCE(has_function_privilege(to_regrole('authenticated')::oid,'public.transition_pos_pix_attempt(uuid,uuid,uuid,text,text,text,timestamptz,timestamptz)','EXECUTE'), false)
     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='public.orders'::regclass AND tgname='guard_pos_pix_order' AND tgenabled='O')
     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='public.pos_pix_attempts'::regclass
       AND tgname='guard_pos_pix_attempt_evidence' AND tgenabled='O')

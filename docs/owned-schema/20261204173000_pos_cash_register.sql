@@ -84,7 +84,7 @@ BEGIN
   RAISE EXCEPTION 'Cash payment evidence is append-only';
 END;
 $$;
-REVOKE ALL ON FUNCTION public.prevent_pos_cash_entry_mutation() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.prevent_pos_cash_entry_mutation() FROM PUBLIC;
 DROP TRIGGER IF EXISTS pos_cash_entries_append_only ON public.pos_cash_entries;
 CREATE TRIGGER pos_cash_entries_append_only
   BEFORE UPDATE OR DELETE ON public.pos_cash_entries
@@ -97,19 +97,26 @@ CREATE TRIGGER pos_cash_order_evidence_append_only
 
 ALTER TABLE public.pos_cash_drawers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pos_cash_entries ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.pos_cash_drawers, public.pos_cash_entries FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.pos_cash_drawers, public.pos_cash_entries FROM PUBLIC;
 GRANT SELECT, INSERT ON public.pos_cash_drawers, public.pos_cash_entries TO xmartmenu_runtime;
 GRANT UPDATE (expected_minor, closed_by, closed_at, counted_minor, difference_minor)
   ON public.pos_cash_drawers TO xmartmenu_runtime;
 GRANT SELECT (cash_collection_id), UPDATE (cash_collection_id) ON public.orders TO xmartmenu_runtime;
 
-DO $$ BEGIN
+DO $$
+DECLARE browser_role name;
+BEGIN
+  FOR browser_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION public.prevent_pos_cash_entry_mutation() FROM %I', browser_role);
+    EXECUTE format('REVOKE ALL ON public.pos_cash_drawers, public.pos_cash_entries FROM %I', browser_role);
+  END LOOP;
+
   IF NOT has_table_privilege('xmartmenu_runtime', 'public.pos_cash_entries', 'SELECT')
     OR NOT has_table_privilege('xmartmenu_runtime', 'public.pos_cash_entries', 'INSERT')
     OR NOT has_column_privilege('xmartmenu_runtime', 'public.pos_cash_drawers', 'expected_minor', 'UPDATE')
     OR NOT has_column_privilege('xmartmenu_runtime', 'public.orders', 'cash_collection_id', 'UPDATE')
     OR has_table_privilege('xmartmenu_runtime', 'public.pos_cash_entries', 'UPDATE,DELETE,TRUNCATE')
-    OR has_table_privilege('authenticated', 'public.pos_cash_entries', 'SELECT,INSERT')
+    OR COALESCE(has_table_privilege(to_regrole('authenticated')::oid, 'public.pos_cash_entries', 'SELECT,INSERT'), false)
     OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.orders'::regclass
       AND conname = 'orders_one_collection_method' AND convalidated)
   THEN RAISE EXCEPTION 'Cash register privileges or payment exclusion are invalid'; END IF;

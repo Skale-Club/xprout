@@ -60,7 +60,7 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.record_pos_cash_refund_total() FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+REVOKE ALL ON FUNCTION public.record_pos_cash_refund_total() FROM PUBLIC, xmartmenu_runtime;
 DROP TRIGGER IF EXISTS pos_cash_entries_update_refund_total ON public.pos_cash_entries;
 CREATE TRIGGER pos_cash_entries_update_refund_total AFTER INSERT ON public.pos_cash_entries
   FOR EACH ROW WHEN (NEW.kind='refund') EXECUTE FUNCTION public.record_pos_cash_refund_total();
@@ -74,7 +74,7 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.guard_pos_cash_refund_total() FROM PUBLIC, anon, authenticated, xmartmenu_runtime;
+REVOKE ALL ON FUNCTION public.guard_pos_cash_refund_total() FROM PUBLIC, xmartmenu_runtime;
 DROP TRIGGER IF EXISTS orders_cash_refund_total_from_ledger ON public.orders;
 CREATE TRIGGER orders_cash_refund_total_from_ledger BEFORE UPDATE OF cash_refunded_minor ON public.orders
   FOR EACH ROW WHEN (OLD.cash_refunded_minor IS DISTINCT FROM NEW.cash_refunded_minor) EXECUTE FUNCTION public.guard_pos_cash_refund_total();
@@ -83,7 +83,14 @@ CREATE TRIGGER orders_cash_refund_total_starts_zero BEFORE INSERT ON public.orde
   FOR EACH ROW WHEN (NEW.cash_refunded_minor <> 0) EXECUTE FUNCTION public.guard_pos_cash_refund_total();
 
 GRANT SELECT (cash_refunded_minor) ON public.orders TO xmartmenu_runtime;
-DO $$ BEGIN
+DO $$
+DECLARE browser_role name;
+BEGIN
+  FOR browser_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION public.record_pos_cash_refund_total() FROM %I', browser_role);
+    EXECUTE format('REVOKE ALL ON FUNCTION public.guard_pos_cash_refund_total() FROM %I', browser_role);
+  END LOOP;
+
   IF NOT has_column_privilege('xmartmenu_runtime','public.orders','cash_refunded_minor','SELECT')
     OR NOT has_column_privilege('xmartmenu_runtime','public.pos_cash_entries','reverses_entry_id','INSERT')
     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='public.pos_cash_entries'::regclass

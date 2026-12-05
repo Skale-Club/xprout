@@ -33,7 +33,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.record_order_payment_confirmation() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.record_order_payment_confirmation() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS record_order_payment_confirmation ON public.orders;
 CREATE TRIGGER record_order_payment_confirmation
@@ -42,7 +42,13 @@ CREATE TRIGGER record_order_payment_confirmation
 
 GRANT SELECT (payment_confirmed_at) ON public.orders TO xmartmenu_runtime;
 
-DO $$ BEGIN
+DO $$
+DECLARE browser_role name;
+BEGIN
+  FOR browser_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION public.record_order_payment_confirmation() FROM %I', browser_role);
+  END LOOP;
+
   IF NOT has_column_privilege('xmartmenu_runtime', 'public.orders', 'payment_confirmed_at', 'SELECT')
     OR NOT EXISTS (
       SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.orders'::regclass
