@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Xprout UI Explorer preview</title>
+    <style>
+      :root {
+        --font-inter: Inter;
+      }
+      .preview-header {
+        position: relative;
+        padding: 0.6rem 1rem;
+        border-bottom: 1px solid #dfe5e9;
+        background: #f8fafc;
+        color: #475569;
+        font:
+          0.75rem/1.4 Inter,
+          system-ui,
+          sans-serif;
+      }
+      .preview-load,
+      .preview-error {
+        margin: 1rem;
+        padding: 1rem;
+        font:
+          0.875rem/1.5 Inter,
+          system-ui,
+          sans-serif;
+      }
+      .preview-error {
+        background: #fff1f1;
+        color: #911f1f;
+        border: 1px solid #f0adad;
+        overflow-wrap: anywhere;
+      }
+      .preview-error h1 {
+        font-size: 1rem;
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"><p class="preview-load" role="status">Loading fixture…</p></div>
+    <script type="module" src="/ui-explorer/preview.tsx"></script>
+  </body>
+</html>

@@ -24,6 +24,7 @@ bun.lockb
 /out/
 /build
 /dist
+/.local/ui-explorer/
 
 # ---------------------------------------------------------------------------
 # TypeScript
