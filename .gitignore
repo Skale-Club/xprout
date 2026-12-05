@@ -24,6 +24,7 @@ bun.lockb
 /out/
 /build
 /dist
+/.local/ui-explorer/
 
 # ---------------------------------------------------------------------------
 # TypeScript
@@ -219,7 +220,3 @@ scratch/
 .worktrees/
 __pycache__/
 *.py[cod]
-
-# Local interface workbench and source backups
-/.local/ui-explorer/
-/.worktrees/
