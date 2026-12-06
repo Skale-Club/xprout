@@ -42,12 +42,9 @@ export function playPageRedirect(request: Pick<Request, 'url' | 'headers'>): '/d
   const url = new URL(request.url)
   const path = url.pathname
   if (path === '/') {
-    // Chrome can share the Play cookie with regular browser tabs. An address-bar
-    // navigation still opens the website unless the Android launcher marked it.
-    const directBrowserNavigation = request.headers.get('sec-fetch-site') === 'none'
-      && request.headers.get('sec-fetch-mode') === 'navigate'
-      && request.headers.get('sec-fetch-dest') === 'document'
-    return directBrowserNavigation && !hasPlayEntrySignal(url, request.headers) ? null : '/dashboard'
+    // Browser tabs can share the Play cookie, and service-worker navigations
+    // may reach the server without Fetch Metadata. Require an Android entry signal.
+    return hasPlayEntrySignal(url, request.headers) ? '/dashboard' : null
   }
   if (/^\/(?:pricing|blog|3d-gallery|demo|settings\/subscription)(?:\/|$)/.test(path)) return '/dashboard'
   if (/^\/(?:auth\/register|onboarding)(?:\/|$)/.test(path)) return '/auth/login'

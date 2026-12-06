@@ -50,7 +50,7 @@ describe('Android commerce context', () => {
     expect(result.headers.get('cache-control')).toContain('no-store')
   })
 
-  it.each(['/pricing', '/', '/3d-gallery', '/blog', '/demo', '/settings/subscription', '/auth/register', '/onboarding'])('redirects direct Android navigation to %s', async (path) => {
+  it.each(['/pricing', '/3d-gallery', '/blog', '/demo', '/settings/subscription', '/auth/register', '/onboarding'])('redirects direct Android navigation to %s', async (path) => {
     const result = await middleware(when(path, active))
     const destination = path === '/auth/register' || path === '/onboarding' ? '/auth/login' : '/dashboard'
     expect(result.headers.get('location')).toBe('https://xprout.app' + destination)
@@ -59,7 +59,11 @@ describe('Android commerce context', () => {
 
   const addressBar = { ...active, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' }
 
-  it('opens the homepage from the browser address bar despite a leftover Android cookie', async () => {
+  it.each([
+    ['from the address bar', addressBar],
+    ['through an installed service worker', active],
+    ['from a link on the same site', { ...addressBar, 'sec-fetch-site': 'same-origin' }],
+  ] as const)('opens the browser homepage %s despite a leftover Android cookie', async (_source, headers) => {
     mocks.site.mockResolvedValueOnce({
       brand: { id: '00000000-0000-4000-8000-000000000001' },
       tenant: null,
@@ -67,7 +71,7 @@ describe('Android commerce context', () => {
       pathname: '/',
       privatePage: false,
     })
-    const result = await middleware(when('/', addressBar))
+    const result = await middleware(when('/', headers))
     expect(result.headers.get('location')).toBeNull()
     expect(result.headers.get('cache-control')).toBe('private, no-store')
     expect(result.headers.get('set-cookie')).toBeNull()
@@ -75,8 +79,9 @@ describe('Android commerce context', () => {
   })
 
   it.each([
-    ['/?source=twa', addressBar],
-    ['/', { ...addressBar, referer: 'android-app://com.xprout.app' }],
+    ['/?source=twa', {}],
+    ['/?source=twa', active],
+    ['/', { ...active, referer: 'android-app://com.xprout.app' }],
   ] as const)('still sends explicit Android launches of %s to the dashboard', async (path, headers) => {
     const result = await middleware(when(path, headers))
     expect(result.headers.get('location')).toBe('https://xprout.app/dashboard')
