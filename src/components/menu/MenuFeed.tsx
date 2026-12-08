@@ -1,7 +1,7 @@
 'use client'
 
 import DishPhoto from './DishPhoto'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, Minus, Play, Plus, ShoppingBag, X } from 'lucide-react'
 import { fill, formatMoney, getMenuCopy } from './menu-i18n'
 import { dishFeature } from '@/lib/menu/dish-tags'
@@ -15,7 +15,8 @@ import type { FeedSize } from './feed-sizes'
 import type { DishDetail } from '@/lib/public-dish-details'
 import { getFeedSlideDuration, getProductImages, getFeedSlides, isFeedPortrait } from './menu-utils'
 import { prefetchImage } from '@/lib/media/prefetch-image'
-import { LOOP_COPIES, dishAt, dragOffset, lockAxis, loops, recenter, resolveSwipe, startPosition, type SwipeAxis } from './feed-gestures'
+import { dishAt, dragOffset, lockAxis, loops, resolveSwipe, type SwipeAxis } from './feed-gestures'
+import { FeedPager, keyStep, type PagerEffect } from './feed-pager'
 import DishHeading from './DishHeading'
 import { computePrimaryForeground, readableTextColor } from '@/lib/color-utils'
 
@@ -67,23 +68,39 @@ interface FeedProps {
   arModelFor?: (product: Product) => PublicProductArModel | null
   onArOpened?: (product: Product) => void
   onArLaunched?: (product: Product) => void
+  /**
+   * Registers a dish card with the page's impression tracker; returns how to
+   * unregister it. Cards exist only around the dish on screen, so the page
+   * cannot find them once.
+   */
+  observeCard?: (element: Element) => (() => void) | void
 }
 
+const EMPTY_MEDIA: ProductMedia[] = []
+/** Dishes kept mounted on each side of the one on screen: their photos are decoded before they are needed. */
+const WINDOW = 2
+/** The page hears about the dish on screen only once the guest has stopped on it this long (ms). */
+const REPORT_IDLE_MS = 300
+
 /**
- * The visual feed (phones): one dish per screen, Instagram-style.
+ * The visual feed (phones): one dish per screen, moved like Instagram Reels.
  *
- * Navigation rules (owner, 2026-11-12: "smooth, perfect"):
- * - Vertical: native scroll with mandatory snapping, one dish per swipe. Only
- *   the guest's finger changes dish: there is no automatic jump to the next
- *   dish (it fought the finger and left the feed stuck on the previous page).
- * - Pages are exactly the scroller's height (no 100dvh): when the browser bar
- *   shows or hides, every snap point moves together.
- * - Endless: the dish list is rendered three times; once a scroll settles in
- *   the first or last copy, it jumps to the identical card in the middle copy
- *   (feed-gestures.ts `recenter`), so the feed never ends.
- * - The page is told the dish on screen only once a scroll has settled.
- * - Horizontal: a real photo carousel per dish (the neighbour slides in with
- *   the finger); photos advance on their own and loop within the dish.
+ * How it moves (owner, 2026-12-08: "identical to Instagram"; rules and physics
+ * in feed-pager.ts):
+ * - Vertical: a pager driven by the finger, not browser scroll snapping. The
+ *   track follows the finger 1:1 and settles on a spring that starts at the
+ *   finger's speed; a page in flight can be caught, and quick flicks move one
+ *   dish each. The closing move is a CSS transition, so it runs off the main
+ *   thread; while the finger is down nothing re-renders.
+ * - Only the dish on screen and two on each side exist. Each sits at its own
+ *   unbounded position, so the feed is endless without copies or jumps, and a
+ *   neighbour is always painted before it comes into view.
+ * - The dish on screen is the pager's, known the moment the finger lifts: its
+ *   video starts then, the one left behind stops.
+ * - The page is told the dish on screen only once the guest rests on it, so
+ *   browsing never re-renders the menu underneath.
+ * - Horizontal: a photo carousel per dish (feed-gestures.ts); the two axes
+ *   never mix, and a tap is only a tap when nothing moved.
  * - Each card keeps its own state, so a photo change re-renders one card.
  */
 export default function MenuFeed({
@@ -118,73 +135,201 @@ export default function MenuFeed({
   arModelFor,
   onArOpened,
   onArLaunched,
+  observeCard,
 }: FeedProps) {
   const copy = getMenuCopy(lang)
-  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
   const count = products.length
-  const positions = loops(count) ? count * LOOP_COPIES : count
-  // The first card shown: the restored dish, in the middle copy. Fixed for this mount.
-  const [startAt] = useState(() => startPosition(initialIndex, count))
-  const lastDishRef = useRef(dishAt(startAt, count))
+  // The first card shown: the restored dish. Fixed for this mount.
+  const [startAt] = useState(() => Math.max(0, Math.min(count - 1, Math.trunc(initialIndex) || 0)))
+  // The position on screen (or being flown to). Only ever changes when a gesture ends.
+  const [center, setCenter] = useState(startAt)
+  const pagerRef = useRef<FeedPager | null>(null)
   const onIndexChangeRef = useRef(onIndexChange)
   useEffect(() => { onIndexChangeRef.current = onIndexChange })
   const [sizePick, setSizePick] = useState<{ product: Product; sizes: FeedSize[] } | null>(null)
+  const pickSize = useCallback((product: Product, sizes: FeedSize[]) => setSizePick({ product, sizes }), [])
 
-  // Land on the start card before the first paint, without animating through the others.
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current
-    if (!scroller || startAt === 0) return
-    scroller.scrollTo({ top: startAt * scroller.clientHeight, behavior: 'instant' })
-    // Mount-only: initialIndex is a starting point, not a controlled value.
+  useEffect(() => {
+    pagerRef.current?.setCount(count)
+  }, [count])
+
+  // The pager: pointer, wheel and key events in, track moves out. Nothing here re-renders while the finger is down.
+  useEffect(() => {
+    const viewport = viewportRef.current
+    const track = trackRef.current
+    if (!viewport || !track) return
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const pager = new FeedPager({
+      index: startAt,
+      count,
+      height: viewport.clientHeight,
+      linearEasing: typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'linear(0, 1)'),
+      reducedMotion: motion.matches,
+    })
+    pagerRef.current = pager
+    // Read by the end-to-end tests (tests/e2e/flows/guest-feed.spec.ts): which dish is showing, and whether it is at rest.
+    viewport.dataset.feedState = 'idle'
+    viewport.dataset.feedDish = String(pager.dish)
+
+    let flightTimer = 0
+    let reportTimer = 0
+    let flight = 0
+    let reportedDish = pager.dish
+
+    // Where the track is right now, in px from rest on the pager's position (read from the compositor's result).
+    const readShift = () => -new DOMMatrixReadOnly(getComputedStyle(track).transform).m42 - pager.index * viewport.clientHeight
+    const report = () => {
+      window.clearTimeout(reportTimer)
+      if (pager.dish === reportedDish) return
+      reportedDish = pager.dish
+      onIndexChangeRef.current?.(reportedDish)
+    }
+    const reportWhenResting = () => {
+      window.clearTimeout(reportTimer)
+      if (pager.phase === 'idle') reportTimer = window.setTimeout(report, REPORT_IDLE_MS)
+    }
+    const apply = (effects: PagerEffect[]) => {
+      for (const effect of effects) {
+        if (effect.type === 'hold' || effect.type === 'drag') {
+          track.style.transition = 'none'
+          track.style.transform = `translate3d(0, calc(${-pager.index * 100}% - ${effect.shift}px), 0)`
+        } else if (effect.type === 'settle') {
+          window.clearTimeout(flightTimer)
+          window.clearTimeout(reportTimer)
+          flight = effect.flight
+          viewport.dataset.feedState = 'moving'
+          // Make the browser take in the finger's last position first, so the move starts exactly there
+          // and not from the frame before it.
+          void getComputedStyle(track).transform
+          if (effect.settle.duration > 0) {
+            track.style.transition = `transform ${effect.settle.duration}ms ${effect.settle.easing}`
+            // `transitionend` normally closes the move; the timer covers a browser that drops it.
+            flightTimer = window.setTimeout(() => apply(pager.flightEnded(effect.flight)), effect.settle.duration + 80)
+          } else {
+            track.style.transition = 'none'
+          }
+          track.style.transform = `translate3d(0, ${-effect.index * 100}%, 0)`
+          // The window of mounted dishes follows without delaying the move that just started.
+          if (effect.step !== 0) startTransition(() => setCenter(effect.index))
+        } else {
+          window.clearTimeout(flightTimer)
+          viewport.dataset.feedState = 'idle'
+          viewport.dataset.feedDish = String(pager.dish)
+          setCenter(effect.index)
+          reportWhenResting()
+        }
+      }
+    }
+    const point = (event: PointerEvent) => ({ id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp, primary: event.isPrimary })
+    // The expanded description scrolls on its own: gestures inside it are not the pager's.
+    const ownScroll = (target: EventTarget | null) => target instanceof Element && target.closest('[data-feed-scroll]') !== null
+
+    const onPointerDown = (event: PointerEvent) => {
+      if ((event.pointerType === 'mouse' && event.button !== 0) || ownScroll(event.target)) return
+      window.clearTimeout(reportTimer)
+      const effects = pager.pointerDown(point(event), readShift)
+      // A page caught in flight: this touch belongs to the pager alone (no photo swipe, no tap).
+      if (pager.phase === 'dragging') {
+        event.stopPropagation()
+        try { viewport.setPointerCapture(event.pointerId) } catch { /* the pointer is already gone */ }
+      }
+      apply(effects)
+    }
+    const onPointerMove = (event: PointerEvent) => {
+      const effects = pager.pointerMove(point(event), readShift)
+      if (effects.length === 0) return
+      if (!viewport.hasPointerCapture(event.pointerId)) {
+        try { viewport.setPointerCapture(event.pointerId) } catch { /* the pointer is already gone */ }
+      }
+      apply(effects)
+    }
+    const onPointerUp = (event: PointerEvent) => {
+      apply(pager.pointerUp({ id: event.pointerId, t: event.timeStamp }))
+      reportWhenResting()
+    }
+    const onPointerCancel = (event: PointerEvent) => {
+      apply(pager.pointerCancel({ id: event.pointerId, t: event.timeStamp }))
+      reportWhenResting()
+    }
+    // The click a browser sends after a drag is not a tap on whatever ended up under the finger.
+    const onClick = (event: MouseEvent) => {
+      if (!pager.swallowClick(event.timeStamp)) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || ownScroll(event.target)) return
+      event.preventDefault()
+      apply(pager.wheel(event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY, event.timeStamp, readShift))
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      const step = keyStep(event.key)
+      if (step === 0 || (event.target instanceof Element && event.target.closest('input, textarea, select, [data-feed-scroll]'))) return
+      event.preventDefault()
+      apply(pager.step(step, readShift))
+      // The card that had the focus is leaving the screen: keep the keys on the feed.
+      viewport.focus({ preventScroll: true })
+    }
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === track && event.propertyName === 'transform') apply(pager.flightEnded(flight))
+    }
+    const onInterrupted = () => {
+      apply(pager.cancel(performance.now()))
+      reportWhenResting()
+    }
+    const onMotionChange = () => pager.setReducedMotion(motion.matches)
+    const resize = new ResizeObserver(() => pager.resize(viewport.clientHeight))
+
+    viewport.dataset.feedState = 'idle'
+    viewport.dataset.feedDish = String(pager.dish)
+    viewport.addEventListener('pointerdown', onPointerDown)
+    viewport.addEventListener('pointermove', onPointerMove)
+    viewport.addEventListener('pointerup', onPointerUp)
+    viewport.addEventListener('pointercancel', onPointerCancel)
+    viewport.addEventListener('click', onClick, true)
+    viewport.addEventListener('wheel', onWheel, { passive: false })
+    viewport.addEventListener('keydown', onKeyDown)
+    track.addEventListener('transitionend', onTransitionEnd)
+    window.addEventListener('blur', onInterrupted)
+    motion.addEventListener('change', onMotionChange)
+    resize.observe(viewport)
+    return () => {
+      window.clearTimeout(flightTimer)
+      // Leaving the feed: the page still learns the dish the guest was on.
+      report()
+      viewport.removeEventListener('pointerdown', onPointerDown)
+      viewport.removeEventListener('pointermove', onPointerMove)
+      viewport.removeEventListener('pointerup', onPointerUp)
+      viewport.removeEventListener('pointercancel', onPointerCancel)
+      viewport.removeEventListener('click', onClick, true)
+      viewport.removeEventListener('wheel', onWheel)
+      viewport.removeEventListener('keydown', onKeyDown)
+      track.removeEventListener('transitionend', onTransitionEnd)
+      window.removeEventListener('blur', onInterrupted)
+      motion.removeEventListener('change', onMotionChange)
+      resize.disconnect()
+      pagerRef.current = null
+    }
+    // Mount-only: the pager lives as long as the feed; `count` is kept current above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // When a scroll has fully settled (finger up, momentum over): recentre the
-  // endless loop and report the dish on screen. Never in the middle of a move.
+  // Dishes just outside the mounted window are already downloading.
   useEffect(() => {
-    const scroller = scrollerRef.current
-    if (!scroller) return
-    let touching = false
-    let timer = 0
-    const settle = () => {
-      window.clearTimeout(timer)
-      if (touching || scroller.clientHeight === 0) return
-      const height = scroller.clientHeight
-      const position = Math.round(scroller.scrollTop / height)
-      // Only once the snap has landed exactly on a card.
-      if (Math.abs(scroller.scrollTop - position * height) > 2) return
-      const target = recenter(position, count)
-      if (target !== position) scroller.scrollTo({ top: target * height, behavior: 'instant' })
-      const dish = dishAt(position, count)
-      if (dish !== lastDishRef.current) {
-        lastDishRef.current = dish
-        onIndexChangeRef.current?.(dish)
-      }
+    if (count <= WINDOW * 2 + 1) return
+    for (const step of [WINDOW + 1, WINDOW + 2]) {
+      const next = products[dishAt(center + step, count)]
+      const slide = next && getFeedSlides(next, productMediaByProductId[next.id] ?? EMPTY_MEDIA, extraImagesFor(next)).find(item => item.type === 'image')
+      if (slide) prefetchImage(feedImageSrc(slide.url))
     }
-    // `scrollend` where the browser has it; a short idle timer everywhere else.
-    const onScroll = () => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(settle, 140)
-    }
-    const onTouchStart = () => { touching = true; window.clearTimeout(timer) }
-    const onTouchEnd = () => { touching = false; onScroll() }
-    scroller.addEventListener('scroll', onScroll, { passive: true })
-    scroller.addEventListener('scrollend', settle)
-    scroller.addEventListener('touchstart', onTouchStart, { passive: true })
-    scroller.addEventListener('touchend', onTouchEnd, { passive: true })
-    scroller.addEventListener('touchcancel', onTouchEnd, { passive: true })
-    return () => {
-      window.clearTimeout(timer)
-      scroller.removeEventListener('scroll', onScroll)
-      scroller.removeEventListener('scrollend', settle)
-      scroller.removeEventListener('touchstart', onTouchStart)
-      scroller.removeEventListener('touchend', onTouchEnd)
-      scroller.removeEventListener('touchcancel', onTouchEnd)
-    }
-  }, [count])
+  }, [center, count, products, productMediaByProductId, extraImagesFor])
+
+  const offsets = loops(count) ? [-2, -1, 0, 1, 2] : [0]
 
   return (
-    <section className="fixed inset-0 z-40 bg-zinc-950 text-white md:hidden" aria-label="Visual menu feed">
+    <section className="fixed inset-0 z-40 touch-none select-none bg-zinc-950 text-white [-webkit-touch-callout:none] md:hidden" aria-label="Visual menu feed">
       <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))]">
         {/* Leave the feed: a plain X, the same in every app. */}
         <button
@@ -213,61 +358,62 @@ export default function MenuFeed({
       </div>
 
       <div
-        ref={scrollerRef}
+        ref={viewportRef}
         tabIndex={0}
+        data-feed-viewport
         aria-label="Swipe vertically through dishes"
-        className="absolute inset-0 snap-y snap-mandatory overflow-y-auto overscroll-y-contain touch-pan-y outline-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="absolute inset-0 overflow-hidden outline-none"
       >
-        {Array.from({ length: positions }, (_, position) => {
-          const index = dishAt(position, count)
-          const product = products[index]
-          if (!product) return null
-          return (
-            <FeedCard
-              key={`${position}-${product.id}`}
-              product={product}
-              index={index}
-              count={count}
-              priority={position === startAt}
-              onActive={() => {
-                // The next two dishes are already loading while the guest looks at this one.
-                for (const step of [1, 2]) {
-                  const next = products[dishAt(position + step, count)]
-                  const slide = next && getFeedSlides(next, productMediaByProductId[next.id] ?? [], extraImagesFor(next)).find(item => item.type === 'image')
-                  if (slide) prefetchImage(feedImageSrc(slide.url))
-                }
-              }}
-              media={productMediaByProductId[product.id] ?? []}
-              extraImages={extraImagesFor(product)}
-              autoplay={autoplayVideos}
-              copy={copy}
-              lang={lang}
-              currency={currency}
-              primaryColor={primaryColor}
-              accentColor={accentColor}
-              directOrdersEnabled={directOrdersEnabled}
-              cartCount={cartCount}
-              arOrder={arOrder}
-              arSequence={arSequence}
-              arModel={arModelFor?.(product) ?? null}
-              quantity={quantityFor(product.id)}
-              customizable={hasCustomization(product.id)}
-              sizes={sizesFor(product)}
-              details={detailsFor(product)}
-              price={priceLabel ? priceLabel(product) : formatMoney(product.price, currency, lang)}
-              onOpen={onOpen}
-              onAdd={onAdd}
-              onPickSize={(sizes) => setSizePick({ product, sizes })}
-              onIncrement={onIncrement}
-              onDecrement={onDecrement}
-              onOpenCart={onOpenCart}
-              onAddFromAr={onAddFromAr}
-              onArOpened={onArOpened}
-              onArLaunched={onArLaunched}
-              onMediaEvent={onMediaEvent}
-            />
-          )
-        })}
+        {/* Moved only by the pager (never by React after the first paint): one layer, one transform. */}
+        <div ref={trackRef} className="absolute inset-0 will-change-transform" style={{ transform: `translate3d(0, ${-startAt * 100}%, 0)` }}>
+          {offsets.map(offset => {
+            const position = center + offset
+            const index = dishAt(position, count)
+            const product = products[index]
+            if (!product) return null
+            return (
+              <div key={position} data-feed-position={position} className="absolute inset-0" style={{ transform: `translate3d(0, ${position * 100}%, 0)` }} inert={offset !== 0}>
+                <FeedCard
+                  product={product}
+                  index={index}
+                  count={count}
+                  priority={position === startAt}
+                  active={offset === 0}
+                  near={Math.abs(offset) <= 1}
+                  media={productMediaByProductId[product.id] ?? EMPTY_MEDIA}
+                  quantity={quantityFor(product.id)}
+                  autoplay={autoplayVideos}
+                  copy={copy}
+                  lang={lang}
+                  currency={currency}
+                  primaryColor={primaryColor}
+                  accentColor={accentColor}
+                  directOrdersEnabled={directOrdersEnabled}
+                  cartCount={cartCount}
+                  arOrder={arOrder}
+                  arSequence={arSequence}
+                  hasCustomization={hasCustomization}
+                  sizesFor={sizesFor}
+                  detailsFor={detailsFor}
+                  extraImagesFor={extraImagesFor}
+                  priceLabel={priceLabel}
+                  arModelFor={arModelFor}
+                  observeCard={observeCard}
+                  onOpen={onOpen}
+                  onAdd={onAdd}
+                  onPickSize={pickSize}
+                  onIncrement={onIncrement}
+                  onDecrement={onDecrement}
+                  onOpenCart={onOpenCart}
+                  onAddFromAr={onAddFromAr}
+                  onArOpened={onArOpened}
+                  onArLaunched={onArLaunched}
+                  onMediaEvent={onMediaEvent}
+                />
+              </div>
+            )
+          })}
+        </div>
       </div>
 
       {sizePick ? (
@@ -289,20 +435,28 @@ export default function MenuFeed({
   )
 }
 
-/** One dish, one screen: its own photo state, so a photo change re-renders only this card. */
-function FeedCard({
-  product, index, count, priority, media, extraImages, autoplay, copy, lang, currency,
-  primaryColor, accentColor, directOrdersEnabled, cartCount, arOrder, arSequence, arModel, quantity,
-  customizable, sizes, details, price, onOpen, onAdd, onPickSize, onIncrement, onDecrement, onOpenCart,
-  onAddFromAr, onArOpened, onArLaunched, onMediaEvent, onActive,
+/**
+ * One dish, one screen: its own photo state, so a photo change re-renders only
+ * this card. Memoized: turning a page re-renders the card that became the one
+ * on screen and the one that stopped being it, not the others.
+ */
+const FeedCard = memo(function FeedCard({
+  product, index, count, priority, active, near, media, autoplay, copy, lang, currency,
+  primaryColor, accentColor, directOrdersEnabled, cartCount, arOrder, arSequence, quantity,
+  hasCustomization, sizesFor, detailsFor, extraImagesFor, priceLabel, arModelFor, observeCard,
+  onOpen, onAdd, onPickSize, onIncrement, onDecrement, onOpenCart,
+  onAddFromAr, onArOpened, onArLaunched, onMediaEvent,
 }: {
   product: Product
-  onActive?: () => void
   index: number
   count: number
+  /** The dish the feed opened on: its photo loads first. */
   priority: boolean
+  /** The dish on screen: its video plays and its photos advance. */
+  active: boolean
+  /** On screen or next to it: heavier parts (video, the 3D button) exist only here. */
+  near: boolean
   media: ProductMedia[]
-  extraImages: string[]
   autoplay: boolean
   copy: ReturnType<typeof getMenuCopy>
   lang: string
@@ -313,15 +467,17 @@ function FeedCard({
   cartCount: number
   arOrder?: ArCart['summary']
   arSequence?: ArSequenceItem[]
-  arModel: PublicProductArModel | null
   quantity: number
-  customizable: boolean
-  sizes: FeedSize[]
-  details: DishDetail[]
-  price: string
+  hasCustomization: FeedProps['hasCustomization']
+  sizesFor: FeedProps['sizesFor']
+  detailsFor: FeedProps['detailsFor']
+  extraImagesFor: FeedProps['extraImagesFor']
+  priceLabel: FeedProps['priceLabel']
+  arModelFor: FeedProps['arModelFor']
+  observeCard: FeedProps['observeCard']
   onOpen: (product: Product) => void
   onAdd: (product: Product, size?: FeedSize) => void
-  onPickSize: (sizes: FeedSize[]) => void
+  onPickSize: (product: Product, sizes: FeedSize[]) => void
   onIncrement: (product: Product) => void
   onDecrement: (product: Product) => void
   onOpenCart: () => void
@@ -330,23 +486,18 @@ function FeedCard({
   onArLaunched?: (product: Product) => void
   onMediaEvent: FeedProps['onMediaEvent']
 }) {
-  const articleRef = useRef<HTMLElement | null>(null)
   const [slides, setSlides] = useState({ index: 0, count: 0 })
   const reportSlides = useCallback((slideIndex: number, slideCount: number) => {
     setSlides(prev => (prev.index === slideIndex && prev.count === slideCount ? prev : { index: slideIndex, count: slideCount }))
   }, [])
-  // The AR button (which preloads a 3D model) only exists on cards near the screen.
-  const [near, setNear] = useState(priority)
-  useEffect(() => {
-    const node = articleRef.current
-    if (!node) return
-    const observer = new IntersectionObserver(entries => {
-      const entry = entries[0]
-      if (entry) setNear(entry.isIntersecting)
-    }, { rootMargin: '100% 0px' })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
+  const extraImages = useMemo(() => extraImagesFor(product), [extraImagesFor, product])
+  const sizes = useMemo(() => sizesFor(product), [sizesFor, product])
+  const details = useMemo(() => detailsFor(product), [detailsFor, product])
+  const price = priceLabel ? priceLabel(product) : formatMoney(product.price, currency, lang)
+  const arModel = arModelFor?.(product) ?? null
+  const customizable = hasCustomization(product.id)
+  // Cards come and go as the guest browses: each one reports itself to the page's impression tracker.
+  const articleRef = useCallback((node: HTMLElement | null) => (node && observeCard ? observeCard(node) : undefined), [observeCard])
 
   return (
     <article
@@ -354,15 +505,16 @@ function FeedCard({
       data-analytics-product-id={product.id}
       data-analytics-source="feed"
       aria-label={`${product.name}, dish ${index + 1} of ${count}`}
-      className="group relative h-full snap-start snap-always overflow-hidden bg-zinc-950"
+      className="group relative h-full overflow-hidden bg-zinc-950"
     >
       <FeedMedia
-        onActive={onActive}
         product={product}
         media={media}
         extraImages={extraImages}
         onSlidesChange={reportSlides}
         priority={priority}
+        active={active}
+        near={near}
         autoplay={autoplay}
         onOpen={() => onOpen(product)}
         viewDishLabel={copy.viewDish}
@@ -414,7 +566,7 @@ function FeedCard({
                       onChoose: () => onOpen(product),
                     }
               ) : null}
-              className="flex size-12 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-xl transition active:scale-90"
+              className="flex size-12 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white transition active:scale-90"
             />
           ) : null}
           {/* View-only menu: "View dish" below is the one action. */}
@@ -423,7 +575,7 @@ function FeedCard({
               type="button"
               onClick={() => onOpen(product)}
               aria-label={`${copy.viewDish}: ${product.name}`}
-              className="flex size-12 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-xl transition active:scale-90"
+              className="flex size-12 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/55 text-white transition active:scale-90"
             >
               <Eye className="size-4" />
             </button>
@@ -433,7 +585,7 @@ function FeedCard({
             <button
               type="button"
               onClick={() => {
-                if (sizes.length > 0) onPickSize(sizes)
+                if (sizes.length > 0) onPickSize(product, sizes)
                 else if (customizable) onOpen(product)
                 else onAdd(product)
               }}
@@ -466,27 +618,30 @@ function FeedCard({
       </div>
     </article>
   )
-}
+})
 
 function FeedMedia({
-  onActive,
   product,
   media,
   extraImages,
   onSlidesChange,
   priority,
+  active,
+  near,
   autoplay,
   onOpen,
   viewDishLabel,
   onMediaEvent,
 }: {
-  /** Called when this dish becomes the one on screen. */
-  onActive?: () => void
   product: Product
   media: ProductMedia[]
   extraImages: string[]
   onSlidesChange: (index: number, count: number) => void
   priority: boolean
+  /** This dish is the one on screen (the pager says so the moment the finger lifts). */
+  active: boolean
+  /** On screen or next to it: the video element exists and buffers. */
+  near: boolean
   autoplay: boolean
   onOpen: () => void
   viewDishLabel: string
@@ -498,12 +653,7 @@ function FeedMedia({
   const startedRef = useRef(false)
   const completedRef = useRef(false)
   const advanceGuardRef = useRef(false)
-  const [nearViewport, setNearViewport] = useState(priority)
-  const [active, setActive] = useState(false)
   const [mediaIndex, setMediaIndex] = useState(0)
-  const onActiveRef = useRef(onActive)
-  useEffect(() => { onActiveRef.current = onActive })
-  useEffect(() => { if (active) onActiveRef.current?.() }, [active])
   // Horizontal drag inside the dish (feed-gestures.ts): the photo track follows
   // the finger without re-rendering (written straight to the track's style),
   // then animates to the next/previous photo or springs back.
@@ -551,18 +701,12 @@ function FeedMedia({
     goTo(mediaIndex < slides.length - 1 ? mediaIndex + 1 : 0)
   }, [current, goTo, mediaIndex, onMediaEvent, slides.length])
 
+  // Photos next to the screen are decoded before they slide in, so a page never arrives blank.
   useEffect(() => {
     const node = containerRef.current
-    if (!node) return
-    const observer = new IntersectionObserver(entries => {
-      const entry = entries[0]
-      if (!entry) return
-      if (entry.isIntersecting) setNearViewport(true)
-      setActive(entry.isIntersecting && entry.intersectionRatio >= 0.7)
-    }, { threshold: [0, 0.7] })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
+    if (!node || active) return
+    node.querySelectorAll('img').forEach(image => { void image.decode?.().catch(() => undefined) })
+  }, [active, mediaIndex, slides])
 
   useEffect(() => {
     const video = videoRef.current
@@ -573,7 +717,14 @@ function FeedMedia({
     } else {
       video.pause()
     }
-  }, [active, autoplay, held, nearViewport, mediaIndex])
+  }, [active, autoplay, held, near, mediaIndex])
+
+  // A dish left behind starts over when the guest comes back to it.
+  useEffect(() => {
+    const video = videoRef.current
+    if (active || !video || video.currentTime === 0) return
+    video.currentTime = 0
+  }, [active])
 
   useEffect(() => {
     startedRef.current = false
@@ -646,26 +797,28 @@ function FeedMedia({
           const direct = slide.type === 'video' && /\.(mp4|webm|ogg)(?:$|\?)/i.test(slide.url)
           return (
             <div key={`${slide.url}-${slideIndex}`} className="relative h-full w-full shrink-0 overflow-hidden">
-              {!nearSlide || !nearViewport && !priority ? null : slide.type === 'image' ? (
+              {!nearSlide ? null : slide.type === 'image' ? (
                 <DishPhoto
                   src={feedImageSrc(slide.url)}
                   alt={isCurrent ? product.name : ''}
                   priority={priority && isCurrent}
+                  eager
                   tone="dark"
                   fit="feed"
                   portrait={isFeedPortrait(product, slide.url)}
                   sizes="100vw"
                 />
-              ) : direct && isCurrent ? (
+              ) : direct && isCurrent && near ? (
                 <video
                   key={slide.url}
                   ref={videoRef}
                   src={slide.url}
+                  poster={images[0] ? feedImageSrc(images[0]) : undefined}
                   muted
                   playsInline
                   loop={slides.length === 1}
                   controls={!autoplay}
-                  preload="metadata"
+                  preload="auto"
                   className="h-full w-full object-cover"
                   aria-label={`${product.name} video`}
                   onPlay={() => {
@@ -684,7 +837,7 @@ function FeedMedia({
                   }}
                 />
               ) : direct ? (
-                images[0] ? <DishPhoto src={feedImageSrc(images[0])} alt="" fit="feed" portrait={isFeedPortrait(product, images[0])} tone="dark" sizes="100vw" /> : null
+                images[0] ? <DishPhoto src={feedImageSrc(images[0])} alt="" eager fit="feed" portrait={isFeedPortrait(product, images[0])} tone="dark" sizes="100vw" /> : null
               ) : (
                 <button type="button" onClick={onOpen} className="absolute inset-0 flex items-center justify-center bg-black/15" aria-label={`Open ${product.name} video in details`}><span className="flex size-14 items-center justify-center rounded-full border border-white/40 bg-black/45 text-white backdrop-blur"><Play className="ml-1 size-5 fill-current" /></span></button>
               )}

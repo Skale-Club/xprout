@@ -4,7 +4,7 @@ import { BRAND_NAME, BRAND_PRIMARY } from '@/lib/brand'
 import { HideMerchant, MerchantVisibilityGate, ReportContent } from '@/components/moderation/ContentSafety'
 import { googleReviewLink } from '@/lib/site/review-link'
 import dynamic from 'next/dynamic'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { idempotencyKeyFor, type IdempotencySlot } from '@/lib/orders/idempotency-client'
 import { cashCurrencyDigits } from '@/lib/orders/cash-money'
 import { checkoutFieldsFrom, isPlausibleEmail } from '@/lib/orders/checkout-fields'
@@ -785,6 +785,13 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
     return () => window.clearTimeout(timeout)
   }, [analyticsTracker, search])
 
+  // The feed mounts dish cards as the guest browses, after the scan below: they register here.
+  const productObserverRef = useRef<{ observe: (element: Element) => void; unobserve: (element: Element) => void } | null>(null)
+  const observeFeedCard = useCallback((element: Element) => {
+    productObserverRef.current?.observe(element)
+    return () => productObserverRef.current?.unobserve(element)
+  }, [])
+
   useEffect(() => {
     if (!analyticsTracker) return
     const timers = new Map<Element, ReturnType<typeof setTimeout>>()
@@ -888,8 +895,19 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
 
     const elements = document.querySelectorAll('[data-analytics-product-id]')
     elements.forEach(element => observer.observe(element))
+    productObserverRef.current = {
+      observe: element => observer.observe(element),
+      unobserve: element => {
+        observer.unobserve(element)
+        const timer = timers.get(element)
+        if (timer) clearTimeout(timer)
+        timers.delete(element)
+        stopEngagement(element)
+      },
+    }
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
+      productObserverRef.current = null
       observer.disconnect()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       timers.forEach(timer => clearTimeout(timer))
@@ -1473,6 +1491,7 @@ function MenuContents({ tenant, categories: baseCategories, products: baseProduc
             onExit={() => changeView('list')}
             initialIndex={feedIndex}
             onIndexChange={setFeedIndex}
+            observeCard={observeFeedCard}
             onOpenCart={() => setCartOpen(true)}
             hasCustomization={hasCustomization}
             detailsFor={product => dishDetailsFor(tenant.slug, product)}

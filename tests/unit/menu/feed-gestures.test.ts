@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   AXIS_LOCK_PX, RUBBER_MAX_PX, SWIPE_PX,
-  dishAt, dragOffset, lockAxis, loops, recenter, resolveSwipe, startPosition,
+  dishAt, dragOffset, lockAxis, loops, resolveSwipe,
 } from '@/components/menu/feed-gestures'
 
 describe('feed gestures: axis lock', () => {
@@ -73,21 +73,7 @@ describe('feed: endless loop of dishes', () => {
     expect(dishAt(7, 5)).toBe(2)
     expect(dishAt(14, 5)).toBe(4)
     expect(dishAt(-1, 5)).toBe(4)
-  })
-
-  it('starts on the wanted dish in the middle copy', () => {
-    expect(startPosition(0, 5)).toBe(5)
-    expect(startPosition(3, 5)).toBe(8)
-    expect(startPosition(99, 5)).toBe(9)
-    expect(startPosition(0, 1)).toBe(0)
-  })
-
-  it('jumps back to the middle copy after resting in the first or last one', () => {
-    // past the last dish of the middle copy: the first dish again, in the middle
-    expect(recenter(10, 5)).toBe(5)
-    // before the first dish: the last dish, in the middle
-    expect(recenter(4, 5)).toBe(9)
-    expect(recenter(7, 5)).toBe(7)
-    expect(recenter(0, 1)).toBe(0)
+    expect(dishAt(-11, 5)).toBe(4)
+    expect(dishAt(3, 0)).toBe(0)
   })
 })
