@@ -5,9 +5,8 @@
  * axes never mean the same thing, so a diagonal drag is settled early on
  * whichever axis it leans to and stays there until the finger lifts.
  *
- * Also the endless loop of dishes: the feed renders the dish list three times
- * and, once a scroll settles in the first or last copy, jumps by one copy to
- * the identical card in the middle one (no visible change), so it never ends.
+ * Also the endless loop of dishes: a position is any integer and the dish is
+ * the position modulo the dish count (the vertical pager is feed-pager.ts).
  *
  * Pure: the component feeds pointer deltas and scroll positions in and gets
  * the decision out. Tested in tests/unit/menu/feed-gestures.test.ts.
@@ -59,33 +58,13 @@ export function resolveSwipe(dx: number, elapsedMs: number, slideCount: number, 
   return target < 0 || target >= slideCount ? 0 : direction
 }
 
-/** How many times the dish list is rendered to scroll without end. */
-export const LOOP_COPIES = 3
-
 /** Whether the feed loops at all: one dish has nothing to loop through. */
 export function loops(count: number): boolean {
   return count >= 2
 }
 
-/** The dish (0…count-1) shown at a rendered position. */
+/** The dish (0…count-1) shown at a position (any integer, negative included). */
 export function dishAt(position: number, count: number): number {
   if (count <= 0) return 0
   return ((position % count) + count) % count
-}
-
-/** Where the feed starts: the wanted dish in the middle copy (or as is without a loop). */
-export function startPosition(dish: number, count: number): number {
-  if (count <= 0) return 0
-  const clamped = Math.max(0, Math.min(count - 1, dish))
-  return loops(count) ? count + clamped : clamped
-}
-
-/**
- * After a scroll settles: the same dish in the middle copy when it rests in
- * the first or the last copy (the jump is invisible), otherwise unchanged.
- */
-export function recenter(position: number, count: number): number {
-  if (!loops(count)) return position
-  if (position < count || position >= 2 * count) return count + dishAt(position, count)
-  return position
 }

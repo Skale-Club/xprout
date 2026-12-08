@@ -48,7 +48,7 @@ export default defineConfig({
     },
     {
       name: 'mobile',
-      testMatch: /flows\/guest-menu\.spec\.ts/,
+      testMatch: /flows\/guest-(menu|feed)\.spec\.ts/,
       dependencies: ['setup'],
       use: { ...devices['Pixel 7'] },
     },

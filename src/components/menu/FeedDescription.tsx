@@ -26,7 +26,8 @@ export default function FeedDescription({ text, details, seeMore, seeLess }: { t
 
   return (
     <div className="pointer-events-auto mt-3 max-w-[90%]">
-      <div className={expanded ? 'max-h-[34dvh] overflow-y-auto overscroll-contain' : ''}>
+      {/* Expanded, it scrolls on its own: the feed's pager leaves gestures in here alone (data-feed-scroll). */}
+      <div data-feed-scroll={expanded ? '' : undefined} className={expanded ? 'max-h-[34dvh] touch-pan-y overflow-y-auto overscroll-contain' : ''}>
         <p ref={ref} className={`text-sm font-medium leading-relaxed text-white/75 drop-shadow ${expanded ? '' : 'line-clamp-2'}`}>{text}</p>
         {expanded ? <DishDetails details={details} tone="dark" /> : null}
       </div>

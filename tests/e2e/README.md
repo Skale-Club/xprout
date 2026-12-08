@@ -58,5 +58,7 @@ npm run db:local:stop
 - New screen or flow → `tests/e2e/flows/*.spec.ts`; phone flows are matched by
   the `mobile` project, staff/admin by `desktop` (see `playwright.config.ts`).
 - Need data? Add it to `supabase/seed.sql` with a fixed id and mirror it in
-  `fixtures/seed.ts`. Tests that change shared settings use `test-switch`.
+  `fixtures/seed.ts`. Tests that change shared settings use `test-switch`. (The feed test,
+  `flows/guest-feed.spec.ts`, switches the feed on for `test-menu` instead, so it never drops the
+  cache the cache test on `test-switch` is watching.)
 - Logged-in tests: `test.use({ storageState: storageStatePath('selfOwner') })`.
