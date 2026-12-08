@@ -35,9 +35,9 @@ function database({ ready = true, providers = ['square'], profileFields = {}, ov
     if (alternate !== undefined) return { rows: alternate }
     if (/from public\.profiles p\b/i.test(text)) return { rows: values[0] === actorId ? [{ ...profile, ...profileFields }] : [] }
     if (/to_regclass\(/i.test(text)) return { rows: [{ ready }] }
-    if (/^select .* from public\.tenants\b/is.test(text)) return { rows: values[0] === tenantId ? [{ id: tenantId }] : [] }
-    if (/^select .* from public\.pos_tenant_access\b/is.test(text)) return { rows: values[0] === tenantId ? [{ providers }] : [] }
-    if (/^select .* from public\.pos_connections\b/is.test(text)) return { rows: values[0] === tenantId ? [connection] : [] }
+    if (/^select [\s\S]* from public\.tenants\b/i.test(text)) return { rows: values[0] === tenantId ? [{ id: tenantId }] : [] }
+    if (/^select [\s\S]* from public\.pos_tenant_access\b/i.test(text)) return { rows: values[0] === tenantId ? [{ providers }] : [] }
+    if (/^select [\s\S]* from public\.pos_connections\b/i.test(text)) return { rows: values[0] === tenantId ? [connection] : [] }
     throw new Error(`Unexpected fixture query: ${text}`)
   })
 }
@@ -117,8 +117,8 @@ describe('POS data authorization and overview', () => {
 describe.each(['clover', 'simphony', 'par'] as const)('%s single-attempt delivery and reconciliation', provider => {
   const payload = { ...frozenPayload, totalMinor: 900, currency: 'USD' }
   const fixture = (fields: Record<string, unknown> = {}) => database({ providers: [provider], override: (text, values) => {
-    if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider }]
-    if (/^select\b.*from public\.pos_order_deliveries\b/is.test(text)) {
+    if (/^select\b[\s\S]*from public\.pos_connections\b/i.test(text)) return [{ ...connection, provider }]
+    if (/^select\b[\s\S]*from public\.pos_order_deliveries\b/i.test(text)) {
       expect(values).toEqual([tenantId, jobId, provider])
       return [{ ...job, state: 'blocked', payload, ...fields }]
     }
@@ -159,11 +159,11 @@ describe.each(['clover', 'simphony', 'par'] as const)('%s single-attempt deliver
 
 function deliveryDatabase(jobFields: Record<string, unknown> = {}, status = 'paid') {
   return database({ override: (text, values) => {
-    if (/^select\b.*from public\.pos_order_deliveries\b/is.test(text)) {
+    if (/^select\b[\s\S]*from public\.pos_order_deliveries\b/i.test(text)) {
       expect(values.slice(0, 2)).toEqual([tenantId, jobId])
       return [{ ...job, ...jobFields }]
     }
-    if (/^select\b.*from public\.orders\b/is.test(text)) {
+    if (/^select\b[\s\S]*from public\.orders\b/i.test(text)) {
       expect(values).toEqual([tenantId, orderId])
       return [{ status }]
     }
@@ -191,8 +191,8 @@ describe('POS delivery ownership and retries', () => {
     expect(claim).toMatchObject({ claimed: true, payload: frozenPayload })
     if (!('claimed' in claim)) throw new Error('Expected the expired delivery lease to be reclaimed')
     expect(claim.leaseToken).not.toBe(leaseToken)
-    expect(claim.payload.idempotencyKey).toBe(frozenPayload.idempotencyKey)
-    expect(claim.payload.reference).toBe(orderId)
+    expect(claim.payload?.idempotencyKey).toBe(frozenPayload.idempotencyKey)
+    expect(claim.payload?.reference).toBe(orderId)
     const write = query.mock.calls.find(([text]) => /^update public\.pos_order_deliveries\b/i.test(text))
     expect(write?.[1]?.slice(0, 2)).toEqual([tenantId, jobId])
     expect(write?.[1]).toContain(claim.leaseToken)
@@ -232,7 +232,7 @@ describe('POS delivery ownership and retries', () => {
 
   it('does not claim automatic work without a current authorized connection owner', async () => {
     const query = database({ override: text => {
-      if (/from public\.pos_connections c.*connected_by/is.test(text)) return []
+      if (/from public\.pos_connections c[\s\S]*connected_by/i.test(text)) return []
       return undefined
     } })
     await expect(pendingPosWork(query, tenantId)).resolves.toBeNull()
@@ -241,7 +241,7 @@ describe('POS delivery ownership and retries', () => {
 
   it('rejects an order the tenant does not own before enqueueing it', async () => {
     const query = database({ override: (text, values) => {
-      if (!/^select\b.*from public\.orders\b/is.test(text)) return undefined
+      if (!/^select\b[\s\S]*from public\.orders\b/i.test(text)) return undefined
       expect(values).toEqual([tenantId, orderId])
       return []
     } })
@@ -261,7 +261,7 @@ describe('POS delivery ownership and retries', () => {
   })
   it('claims and maps Toast with its own provider and connection revision', async () => {
     const query = database({ providers: ['toast'], override: (text, values) => {
-      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'toast' }]
+      if (/^select\b[\s\S]*from public\.pos_connections\b/i.test(text)) return [{ ...connection, provider: 'toast' }]
       if (/^select \* from public\.pos_order_deliveries/i.test(text)) {
         expect(values).toEqual([tenantId, jobId, 'toast'])
         return [job]
@@ -280,7 +280,7 @@ describe('POS delivery ownership and retries', () => {
   })
   it('refuses a status write when the provider or connection no longer matches the delivery', async () => {
     const query = database({ providers: ['toast'], override: (text, values) => {
-      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider: 'toast' }]
+      if (/^select\b[\s\S]*from public\.pos_connections\b/i.test(text)) return [{ ...connection, provider: 'toast' }]
       if (/^update public\.pos_order_deliveries/i.test(text)) {
         expect(values.at(-1)).toBe('toast')
         expect(text).toMatch(/provider=\$7/)
@@ -292,7 +292,7 @@ describe('POS delivery ownership and retries', () => {
   })
   it.each(['toast', 'clover', 'simphony', 'par'] as const)('does not export an already paid %s order as an unpaid POS check', async provider => {
     const query = database({ providers: [provider], override: text => {
-      if (/^select\b.*from public\.pos_connections\b/is.test(text)) return [{ ...connection, provider }]
+      if (/^select\b[\s\S]*from public\.pos_connections\b/i.test(text)) return [{ ...connection, provider }]
       if (/^select \* from public\.pos_order_deliveries/i.test(text)) return [{ ...job, attempts: 0 }]
       if (/^select status from public\.orders/i.test(text)) return [{ status: 'paid' }]
       if (/^update public\.pos_order_deliveries/i.test(text)) return [{ id: jobId }]

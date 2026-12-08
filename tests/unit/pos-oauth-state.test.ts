@@ -9,7 +9,7 @@ const differentId = '2d475e11-e900-4421-9bea-3f03e3b27fdb'
 const sessionHash = '0c'.repeat(32)
 const actor: PosSessionActor = { actorId, tenantId, role: 'store-admin', sessionHash }
 const identity = { actorId, tenantId, sessionHash }
-const env = { POS_ENCRYPTION_KEY: 'ab'.repeat(32) } as NodeJS.ProcessEnv
+const env = { POS_ENCRYPTION_KEY: 'ab'.repeat(32) } as unknown as NodeJS.ProcessEnv
 const now = Date.UTC(2026, 10, 24, 11, 0, 0)
 const stateLifetime = 10 * 60_000
 const credentialCiphertext = 'encrypted-seller-grant-fixture'
@@ -50,7 +50,7 @@ describe('signed Square OAuth state', () => {
     for (const input of [`${modifiedBody}.${signature}`, `${body}.${modifiedSignature.toString('base64url')}`, `${signed.encoded}.extra`, '', 'x'.repeat(1025)]) {
       expect(() => verifyPosOAuthState(input, env, now)).toThrow('invalid or expired')
     }
-    const differentKey = { POS_ENCRYPTION_KEY: 'cd'.repeat(32) } as NodeJS.ProcessEnv
+    const differentKey = { POS_ENCRYPTION_KEY: 'cd'.repeat(32) } as unknown as NodeJS.ProcessEnv
     expect(() => verifyPosOAuthState(signed.encoded, differentKey, now)).toThrow('invalid or expired')
   })
 
@@ -78,7 +78,7 @@ describe('Clover OAuth state isolation', () => {
     expect(() => verifyCloverOAuthState(clover.encoded, env, now + stateLifetime)).toThrow('invalid or expired')
     const [body, signature] = clover.encoded.split('.')
     expect(() => verifyCloverOAuthState(`${body.slice(0, -1)}A.${signature}`, env, now)).toThrow('invalid or expired')
-    expect(() => verifyCloverOAuthState(clover.encoded, { POS_ENCRYPTION_KEY: 'cd'.repeat(32) }, now)).toThrow('invalid or expired')
+    expect(() => verifyCloverOAuthState(clover.encoded, { POS_ENCRYPTION_KEY: 'cd'.repeat(32) } as unknown as NodeJS.ProcessEnv, now)).toThrow('invalid or expired')
   })
 })
 

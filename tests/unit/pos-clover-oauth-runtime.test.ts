@@ -217,7 +217,7 @@ describe('Clover OAuth callback orchestration', () => {
   })
 
   it('claims first, then rejects a wrong app or malformed merchant and makes the state terminal', async () => {
-    for (const fields of [{ client_id: 'APP0000000002' }, { merchant_id: 'invalid/merchant' }]) {
+    for (const fields of [{ client_id: 'APP0000000002' }, { merchant_id: 'invalid/merchant' }] as Record<string, string>[]) {
       const { encoded } = await authorize()
       const request = callback(encoded, fields)
       await expect(completeCloverPosOAuth(request)).rejects.toMatchObject({ code: 'invalid_callback' })

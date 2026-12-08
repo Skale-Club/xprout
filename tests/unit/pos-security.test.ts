@@ -4,7 +4,7 @@ import { POS_GUIDES } from '@/lib/pos/registry'
 import { POS_PROVIDERS } from '@/lib/pos/types'
 import { posActionSchema, readPosBody } from '@/lib/pos/http'
 
-const env = { POS_ENCRYPTION_KEY: 'ab'.repeat(32) } as NodeJS.ProcessEnv
+const env = { POS_ENCRYPTION_KEY: 'ab'.repeat(32) } as unknown as NodeJS.ProcessEnv
 describe('POS credentials and activation', () => {
   it('encrypts with fresh nonces and refuses cross-tenant/provider swapping and tampering', () => {
     const token = 'sandbox-secret-do-not-return'
@@ -18,7 +18,7 @@ describe('POS credentials and activation', () => {
     expect(() => openPosToken(bytes.toString('base64'), 'tenant-a', 'square', env)).toThrow('Reconnect')
   })
   it('fails closed without a valid encryption key', () => {
-    for (const key of [undefined, '', '123', 'z'.repeat(64)]) expect(() => sealPosToken('sandbox', 'a', 'square', { POS_ENCRYPTION_KEY: key } as NodeJS.ProcessEnv)).toThrow('not configured')
+    for (const key of [undefined, '', '123', 'z'.repeat(64)]) expect(() => sealPosToken('sandbox', 'a', 'square', { POS_ENCRYPTION_KEY: key } as unknown as NodeJS.ProcessEnv)).toThrow('not configured')
   })
   it('requires explicit sandbox opt-in and never permits production', () => {
     expect(() => requirePosSandbox({ NODE_ENV: 'production', POS_SANDBOX_ENABLED: 'true' })).toThrow()
