@@ -34,6 +34,8 @@ import { terminalRegisterReaders } from '@/lib/data/pos-terminal-runtime'
 import { isBrazilPixMarket, PIX_MAX_MINOR, PIX_MIN_MINOR } from '@/lib/orders/pos-pix-config'
 import { pixRegisterPilots } from '@/lib/data/pos-pix-runtime'
 import { paymentsDataOwned } from '@/lib/data/payments'
+import { schedulePosSandbox } from '@/lib/pos/dispatch'
+import { posSandboxSelected } from '@/lib/pos/security'
 import { ownedAuthSelected, OwnedAuthenticationUnavailable } from '@/lib/auth/owned-principal'
 import { getOwnedCustomer } from '@/lib/auth/owned-customer-runtime'
 
@@ -692,12 +694,14 @@ async function handlePOST(request: Request) {
       if (terminalReader && owned) await owned.attachTerminalAttempt(order.id, terminalReader.locationId, terminalReader, order.replayed)
       if (pixPilot && owned) await owned.attachPixAttempt(order.id, pixPilot.locationId, order.replayed)
 
+      if (owned && !requiresPayment && posSandboxSelected()) await owned.enqueuePosSandbox(order.id)
       return NextResponse.json({
         id: order.id, status: order.status, total: Number(order.total), order_type: order.order_type,
         requires_payment: requiresPayment, ...(sharedCheck ? { on_table_check: true } : {}), ...(terminalReader ? { counter_terminal: true } : {}), ...(pixPilot ? { counter_pix: true } : {}),
       })
     }
     const response = ordersDataOwned() ? await withOwnedOrders(parsed.data.tenant_id, true, checkout) : await checkout()
+    if (ordersDataOwned() && response.ok) schedulePosSandbox(parsed.data.tenant_id)
     // "Order received" now only when nothing is left to pay; card orders send it when the payment is confirmed.
     if (afterCommit.email && !afterCommit.email.requiresPayment && response.ok) await notifyOrderEmail(afterCommit.email.tenantId, afterCommit.email.orderId, 'received')
     return response

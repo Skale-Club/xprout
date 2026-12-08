@@ -26,6 +26,7 @@ SUBDOMAIN_FILE = '20261111140000_tenant_subdomain.sql'
 SITE_IDENTITY_FILE = '20261116200000_site_identity.sql'
 LOCAL_SEO_FILE = '20261116210000_local_seo.sql'
 BRAND_APEX_FILE = '20261116220000_brand_apex.sql'
+POS_FILE = '20261124120000_pos_sandbox.sql'
 
 
 def make_bundle(root: Path, files: dict, tamper: str = None):
@@ -116,7 +117,7 @@ class OfflineTests(unittest.TestCase):
 
 @unittest.skipUnless(CONTAINER, 'XM_TEST_PG_CONTAINER not set')
 class PostgresTests(unittest.TestCase):
-    """The AR file against a minimal owned database, twice, through the real operator."""
+    """Owned-schema migrations against a minimal PostgreSQL database."""
     def psql(self, query, database='postgres', check=True):
         p = subprocess.run(['docker', 'exec', '-i', '-u', 'postgres', CONTAINER, 'psql', '-U', 'xmail_owner', '-X', '-qAt',
                             '-v', 'ON_ERROR_STOP=1', '-d', database], input=query.encode(), capture_output=True)
@@ -345,6 +346,93 @@ INSERT INTO public.product_ar_models(product_id, tenant_id, glb_url)
 SELECT p.id, (SELECT id FROM public.tenants WHERE id <> p.tenant_id LIMIT 1), 'https://cdn.example/b.glb' FROM public.products p LIMIT 1;""", 'xmartmenu', check=False)
         self.assertNotEqual(foreign.returncode, 0)
         self.assertIn(b'does not belong to tenant', foreign.stderr)
+
+    def test_pos_sandbox_applies_twice_and_enforces_tenant_and_role_boundaries(self):
+        tenant = '11111111-1111-4111-8111-111111111111'
+        other_tenant = '22222222-2222-4222-8222-222222222222'
+        actor = '33333333-3333-4333-8333-333333333333'
+        product = '44444444-4444-4444-8444-444444444444'
+        other_product = '55555555-5555-4555-8555-555555555555'
+        order = '66666666-6666-4666-8666-666666666666'
+        other_order = '77777777-7777-4777-8777-777777777777'
+        pg = ops.Pg(self.cfg)
+        pg.sql(f"""CREATE TABLE public.profiles(id uuid PRIMARY KEY);
+CREATE TABLE public.orders(id uuid PRIMARY KEY, tenant_id uuid NOT NULL REFERENCES public.tenants(id));
+GRANT SELECT ON public.orders TO xmartmenu_runtime;
+INSERT INTO public.tenants(id) VALUES ('{tenant}'), ('{other_tenant}');
+INSERT INTO public.profiles(id) VALUES ('{actor}');
+INSERT INTO public.products(id,tenant_id) VALUES ('{product}','{tenant}'), ('{other_product}','{other_tenant}');
+INSERT INTO public.orders(id,tenant_id) VALUES ('{order}','{tenant}'), ('{other_order}','{other_tenant}');""", role='xmartmenu_owner')
+        migration = (REPO / 'docs/owned-schema' / POS_FILE).read_text()
+        files = ops.load_bundle(make_bundle(self.tmp / 'pos', {POS_FILE: migration}))
+        self.assertEqual(ops.Operator(self.cfg, pg, files, 'pos1').apply(), 0)
+
+        def connection(provider):
+            return f"""INSERT INTO public.pos_connections
+                (tenant_id,provider,location_id,merchant_id,display_name,currency,token_ciphertext,connected_by)
+                VALUES ('{tenant}','{provider}','LOCATION','MERCHANT','Test Cafe','USD',repeat('a', 40),'{actor}');"""
+
+        pg.sql(connection('square'), role='xmartmenu_runtime')
+        pg.sql(migration, role='xmartmenu_owner')
+        self.assertEqual(ops.Operator(self.cfg, pg, files, 'pos2').statuses(), [(POS_FILE, 'applied')])
+        self.assertEqual(pg.sql("SELECT count(*) FROM public.pos_connections WHERE active;", role='xmartmenu_runtime'), '1')
+
+        tables = ('pos_tenant_access', 'pos_connections', 'pos_product_mappings', 'pos_order_deliveries', 'pos_oauth_attempts')
+        table_oids = ','.join(f"'public.{table}'::regclass" for table in tables)
+        self.assertEqual(pg.sql(f"""SELECT count(*)=5 AND bool_and(
+            c.relrowsecurity
+            AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid)
+            AND has_table_privilege('xmartmenu_runtime',c.oid,'SELECT')
+            AND has_table_privilege('xmartmenu_runtime',c.oid,'INSERT')
+            AND has_table_privilege('xmartmenu_runtime',c.oid,'UPDATE')
+            AND NOT has_table_privilege('xmartmenu_runtime',c.oid,'DELETE')
+            AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) acl WHERE acl.grantee=0)
+          ) FROM pg_class c WHERE c.oid IN ({table_oids});"""), 't')
+        self.assertEqual(pg.sql(f"""SELECT NOT EXISTS (
+            SELECT 1 FROM pg_class c CROSS JOIN pg_roles r
+            WHERE c.oid IN ({table_oids}) AND r.rolname IN ('anon','authenticated')
+            AND (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                 OR has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')));"""), 't')
+        self.assertEqual(pg.sql("""BEGIN;
+CREATE ROLE xmartmenu_pos_rls_probe NOLOGIN NOBYPASSRLS;
+GRANT USAGE ON SCHEMA public TO xmartmenu_pos_rls_probe;
+GRANT SELECT ON public.pos_connections TO xmartmenu_pos_rls_probe;
+SET LOCAL ROLE xmartmenu_pos_rls_probe;
+SELECT count(*) FROM public.pos_connections;
+ROLLBACK;"""), '0')
+
+        duplicate = self.psql('SET ROLE xmartmenu_runtime; ' + connection('toast'), 'xmartmenu', check=False)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn(b'pos_one_active_connection', duplicate.stderr)
+
+        def mapping(product_id):
+            return f"""INSERT INTO public.pos_product_mappings
+                (tenant_id,provider,product_id,variation_id,catalog_version,price_minor,currency,connection_revision)
+                VALUES ('{tenant}','square','{product_id}','VARIATION',1,450,'USD',1);"""
+
+        def delivery(order_id):
+            return f"""INSERT INTO public.pos_order_deliveries(tenant_id,provider,order_id,connection_revision)
+                VALUES ('{tenant}','square','{order_id}',1);"""
+
+        pg.sql(mapping(product) + delivery(order) + f"""
+INSERT INTO public.pos_oauth_attempts(nonce_hash,tenant_id,actor_id,session_hash,expires_at)
+VALUES (repeat('a',64),'{tenant}','{actor}',repeat('b',64),now()+interval '5 minutes');""", role='xmartmenu_runtime')
+        for statement in (
+            mapping(other_product),
+            delivery(other_order),
+            f"UPDATE public.pos_product_mappings SET product_id='{other_product}' WHERE product_id='{product}';",
+            f"UPDATE public.pos_order_deliveries SET order_id='{other_order}' WHERE order_id='{order}';",
+        ):
+            rejected = self.psql('SET ROLE xmartmenu_runtime; ' + statement, 'xmartmenu', check=False)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(b'POS resource does not belong to tenant', rejected.stderr)
+
+        no_active_token = self.psql("SET ROLE xmartmenu_runtime; UPDATE public.pos_connections SET token_ciphertext=NULL;",
+                                    'xmartmenu', check=False)
+        self.assertNotEqual(no_active_token.returncode, 0)
+        pg.sql("UPDATE public.pos_connections SET active=false, token_ciphertext=NULL;", role='xmartmenu_runtime')
+        pg.sql(connection('toast'), role='xmartmenu_runtime')
+        self.assertEqual(pg.sql("SELECT provider FROM public.pos_connections WHERE active;", role='xmartmenu_runtime'), 'toast')
 
 
 if __name__ == '__main__':

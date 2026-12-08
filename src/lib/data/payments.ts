@@ -1,4 +1,5 @@
 import { orderPaymentEvidenceColumns, OwnedOrderRepository } from './orders'
+import { posSandboxSelected } from '../pos/security'
 import { isTenantMemberRole, normalizeRole } from '../auth/role-utils'
 import { planCeiling } from '../service-modes'
 import { isOrderStatus, paymentTransition, type PaymentSignal } from '../orders/status-machine'
@@ -151,6 +152,7 @@ export class OwnedPaymentRepository {
     if(transition.next==='paid'||transition.next==='cancelled')await new OwnedOrderRepository(this.query,order.tenant_id).recordAnalytics(order.id,transition.next==='paid'?'order_completed':'order_cancelled')
     // A payment cancelled before the kitchen saw the order gives back any loyalty points it spent.
     if(transition.next==='cancelled')await new OwnedOrderRepository(this.query,order.tenant_id).settleLoyalty(order.id,'cancelled')
+    if(transition.next==='paid'&&posSandboxSelected())await new OwnedOrderRepository(this.query,order.tenant_id).enqueuePosSandbox(order.id)
     return{ok:true,changed:true,status:transition.next}
   }
   async event(event:{id:string;type:string;data:{object:PaymentFacts}}){
